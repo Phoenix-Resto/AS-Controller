@@ -151,25 +151,13 @@ class _ControllerCanvasState extends State<ControllerCanvas> {
   Widget build(BuildContext context) => LayoutBuilder(
     builder: (context, constraints) {
       final area = Size(constraints.maxWidth, constraints.maxHeight);
-      return DecoratedBox(
-        decoration: BoxDecoration(
-          color: const Color(0xFF111C2B),
-          borderRadius: BorderRadius.circular(16),
-          border: Border.all(color: const Color(0xFF33465F)),
-        ),
-        child: ClipRRect(
-          borderRadius: BorderRadius.circular(16),
+      return SizedBox.expand(
+        child: ClipRect(
           child: Stack(children: [
             if (widget.editMode) ...[
               Positioned.fill(child: IgnorePointer(child: CustomPaint(
                 painter: _GridPainter(),
               ))),
-              const Align(alignment: Alignment.topCenter,
-                child: IgnorePointer(child: Padding(
-                  padding: EdgeInsets.all(6),
-                  child: Text('EDIT MODE · Drag to move · Corner to resize',
-                    style: TextStyle(color: Colors.white54, fontSize: 10)),
-                ))),
             ],
             for (final control in widget.controls)
               Positioned(
@@ -229,7 +217,7 @@ class _ControllerCanvasState extends State<ControllerCanvas> {
               child: Column(mainAxisSize: MainAxisSize.min, children: [
                 Text(control.label, style: const TextStyle(
                   fontSize: 24, fontWeight: FontWeight.w700)),
-                if (widget.editMode || mappedCount > 0)
+                if (widget.editMode)
                   Text(widget.mappings[control.id] ?? 'Unmapped',
                     style: const TextStyle(fontSize: 12)),
               ]),

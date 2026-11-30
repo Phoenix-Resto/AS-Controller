@@ -10,6 +10,7 @@ import sys
 from dataclasses import dataclass, field
 
 import websockets
+from discovery import start_discovery
 
 PORT = 8765
 
@@ -22,19 +23,16 @@ KEYS = {**{chr(n): n for n in range(65, 91)},
         **{f'F{n}': 0x6F + n for n in range(1, 13)}}
 EXTENDED = {'UP', 'DOWN', 'LEFT', 'RIGHT', 'CTRL', 'ALT'}
 
-# Windows INPUT contains a union of mouse, keyboard and hardware input.
-# Keeping only KEYBDINPUT shrinks INPUT to 32 bytes on x64, although the
-# Win32 SendInput ABI requires a 40-byte INPUT structure (28 bytes on x86).
+# Correct Windows INPUT ABI: the union must fit mouse, keyboard and hardware.
 ULONG_PTR = ctypes.c_size_t
-# Fixed-width Win32 layout; ctypes.wintypes.LONG is host-dependent on non-Windows.
 WIN_LONG = ctypes.c_int32
 WIN_DWORD = ctypes.c_uint32
 WIN_WORD = ctypes.c_uint16
 
 class MOUSEINPUT(ctypes.Structure):
-    _fields_ = [('dx', WIN_LONG), ('dy', WIN_LONG),
-                ('mouseData', WIN_DWORD), ('dwFlags', WIN_DWORD),
-                ('time', WIN_DWORD), ('dwExtraInfo', ULONG_PTR)]
+    _fields_ = [('dx', WIN_LONG), ('dy', WIN_LONG), ('mouseData', WIN_DWORD),
+                ('dwFlags', WIN_DWORD), ('time', WIN_DWORD),
+                ('dwExtraInfo', ULONG_PTR)]
 
 class KEYBDINPUT(ctypes.Structure):
     _fields_ = [('wVk', WIN_WORD), ('wScan', WIN_WORD),
@@ -209,8 +207,13 @@ async def main():
     print(f'Address: ws://{get_lan_ip()}:{PORT}')
     print(f'Pairing PIN: {pin} (changes every restart)')
     print('Only connect phones you trust on your local Wi-Fi.')
-    async with websockets.serve(server.handler, '0.0.0.0', PORT, max_size=8192):
-        await asyncio.Future()
+    transport, _ = await start_discovery()
+    print('Discovery: UDP port 8766 (private LAN only)')
+    try:
+        async with websockets.serve(server.handler, '0.0.0.0', PORT, max_size=8192):
+            await asyncio.Future()
+    finally:
+        transport.close()
 
 
 if __name__ == '__main__':

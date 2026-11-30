@@ -5,15 +5,16 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'controller_canvas.dart';
+import 'host_discovery.dart';
 
-void main() => runApp(const AsControllerApp());
+void main() => runApp(const AsGamepadApp());
 
-class AsControllerApp extends StatelessWidget {
-  const AsControllerApp({super.key});
+class AsGamepadApp extends StatelessWidget {
+  const AsGamepadApp({super.key});
 
   @override
   Widget build(BuildContext context) => MaterialApp(
-    title: 'AS Controller',
+    title: 'AS Gamepad',
     debugShowCheckedModeBanner: false,
     theme: ThemeData(
       colorScheme: ColorScheme.fromSeed(
@@ -40,6 +41,12 @@ class _ControllerPageState extends State<ControllerPage>
   bool connected = false;
   bool connecting = false;
   bool editMode = false;
+  bool workspaceOpen = false;
+  bool menuOpen = false;
+  bool scanning = false;
+  String connectedHostName = '';
+  List<DiscoveredHost> discovered = [];
+  Timer? discoveryTimer;
   String message = 'Not connected';
   Map<String, String> mappings = {};
   List<dynamic> assignments = [];
@@ -53,6 +60,13 @@ class _ControllerPageState extends State<ControllerPage>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    _enterControllerDisplay();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _scanHosts();
+    });
+    discoveryTimer = Timer.periodic(const Duration(seconds: 12), (_) {
+      if (mounted && !workspaceOpen && !connected && !connecting) _scanHosts();
+    });
   }
 
   @override
@@ -68,8 +82,68 @@ class _ControllerPageState extends State<ControllerPage>
   }
 
   Future<void> _leaveControllerDisplay() async {
-    await SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
-    await SystemChrome.setPreferredOrientations(DeviceOrientation.values);
+    // Landscape orientation is intentionally maintained on every AS Gamepad page.
+  }
+
+  Future<void> _scanHosts() async {
+    if (scanning) return;
+    setState(() => scanning = true);
+    try {
+      final found = await discoverHosts();
+      if (mounted) setState(() => discovered = found);
+    } catch (error) {
+      if (mounted) setState(() => message = 'Discovery unavailable: $error');
+    } finally {
+      if (mounted) setState(() => scanning = false);
+    }
+  }
+
+  void openWorkspace() {
+    releaseAll();
+    setState(() { workspaceOpen = true; menuOpen = false; editMode = false; });
+  }
+
+  void openHome() {
+    releaseAll();
+    setState(() { workspaceOpen = false; menuOpen = false; editMode = false; });
+    _scanHosts();
+  }
+
+  Future<void> showConnectDialog({DiscoveredHost? host}) async {
+    final target = TextEditingController(text: host?.ip ?? ip.text);
+    final enteredPin = TextEditingController();
+    final name = TextEditingController(text: deviceName.text);
+    final submitted = await showDialog<bool>(context: context, builder: (ctx) =>
+      AlertDialog(
+        title: Text(host == null ? 'Manual connection' : 'Connect to ${host.name}'),
+        content: SingleChildScrollView(child: Column(mainAxisSize: MainAxisSize.min, children: [
+          TextField(controller: target, readOnly: host != null,
+            decoration: const InputDecoration(labelText: 'Windows PC IP address')),
+          TextField(controller: enteredPin, keyboardType: TextInputType.number,
+            decoration: const InputDecoration(labelText: 'Pairing PIN')),
+          TextField(controller: name,
+            decoration: const InputDecoration(labelText: 'Phone name')),
+        ])),
+        actions: [
+          if (workspaceOpen) TextButton(onPressed: () {
+            Navigator.pop(ctx, false);
+            openHome();
+          }, child: const Text('Home')),
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Connect')),
+        ],
+      ),
+    );
+    if (submitted == true && mounted) {
+      ip.text = target.text.trim();
+      pin.text = enteredPin.text.trim();
+      deviceName.text = name.text.trim();
+      connectedHostName = host?.name ?? ip.text;
+      await connect();
+    }
+    target.dispose();
+    enteredPin.dispose();
+    name.dispose();
   }
 
   void send(Map<String, Object?> payload) {
@@ -106,6 +180,8 @@ class _ControllerPageState extends State<ControllerPage>
               setState(() {
                 connected = true;
                 editMode = false;
+                workspaceOpen = true;
+                menuOpen = false;
                 message = 'Connected';
                 availableKeys = List<String>.from(event['keys'] as List);
               });
@@ -144,7 +220,6 @@ class _ControllerPageState extends State<ControllerPage>
       selectedId = null;
       message = reason;
     });
-    _leaveControllerDisplay();
   }
 
   Future<void> disconnect() async {
@@ -161,7 +236,6 @@ class _ControllerPageState extends State<ControllerPage>
         selectedId = null;
       });
     }
-    await _leaveControllerDisplay();
   }
 
   void press(String control) {
@@ -346,84 +420,186 @@ class _ControllerPageState extends State<ControllerPage>
 
   @override
   Widget build(BuildContext context) => Scaffold(
-    body: SafeArea(child: connected ? _controllerScreen() : _pairingScreen()),
+    backgroundColor: const Color(0xFF101B2A),
+    body: workspaceOpen ? _controllerScreen() : _homeScreen(),
   );
 
-  Widget _pairingScreen() => Center(child: SingleChildScrollView(
-    padding: const EdgeInsets.all(24),
-    child: Column(mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          const Icon(Icons.sports_esports, size: 50),
-          Text('AS Controller', textAlign: TextAlign.center,
-            style: Theme.of(context).textTheme.headlineMedium),
-          const SizedBox(height: 18),
-          TextField(controller: ip, decoration: const InputDecoration(
-            labelText: 'Windows PC IPv4 address', hintText: '192.168.1.100')),
-          TextField(controller: pin, keyboardType: TextInputType.number,
-            decoration: const InputDecoration(labelText: 'Pairing PIN')),
-          TextField(controller: deviceName,
-            decoration: const InputDecoration(labelText: 'Phone name')),
-          const SizedBox(height: 12),
-          FilledButton(onPressed: connecting ? null : connect,
-            child: Text(connecting ? 'Connecting…' : 'Connect to PC')),
-          const SizedBox(height: 8),
-          Text(message, textAlign: TextAlign.center),
-        ],
-      ),
+  Widget _homeScreen() => SafeArea(child: LayoutBuilder(
+    builder: (context, constraints) => Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 8),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        Text('AS Gamepad', textAlign: TextAlign.center,
+          style: Theme.of(context).textTheme.headlineMedium?.copyWith(
+            fontWeight: FontWeight.bold)),
+        const SizedBox(height: 8),
+        Center(child: FilledButton.icon(
+          onPressed: openWorkspace,
+          icon: const Icon(Icons.sports_esports),
+          label: const Text('Gamepad'),
+        )),
+        const SizedBox(height: 8),
+        Row(children: [
+          const Expanded(child: Text('Available Devices',
+            style: TextStyle(fontWeight: FontWeight.w700))),
+          if (scanning) const Padding(padding: EdgeInsets.only(right: 8),
+            child: SizedBox.square(dimension: 16,
+              child: CircularProgressIndicator(strokeWidth: 2))),
+          IconButton(onPressed: scanning ? null : _scanHosts,
+            tooltip: 'Scan again', icon: const Icon(Icons.refresh)),
+          OutlinedButton.icon(onPressed: () => showConnectDialog(),
+            icon: const Icon(Icons.add_link), label: const Text('Manual')),
+        ]),
+        Expanded(child: discovered.isEmpty
+          ? Center(child: Text(scanning ? 'Scanning local network…'
+              : 'No Windows hosts found. Use Manual to connect.',
+              textAlign: TextAlign.center))
+          : ListView.builder(
+              itemCount: discovered.length,
+              itemBuilder: (context, index) {
+                final host = discovered[index];
+                return Card(child: ListTile(
+                  leading: const Icon(Icons.computer),
+                  title: Text(host.name),
+                  subtitle: Text(host.ip),
+                  trailing: const Icon(Icons.chevron_right),
+                  onTap: () => showConnectDialog(host: host),
+                ));
+              },
+            )),
+        if (message != 'Not connected' && message != 'Connected')
+          Text(message, textAlign: TextAlign.center,
+            maxLines: 2, overflow: TextOverflow.ellipsis),
+      ]),
+    ),
   ));
 
-  Widget _controllerScreen() => LayoutBuilder(builder: (ctx, constraints) {
-    return Column(children: [
-      Padding(padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-        child: Row(children: [
-          const Icon(Icons.gamepad, size: 18),
-          const SizedBox(width: 6),
-          const Expanded(child: Text('AS Controller',
-            maxLines: 1, overflow: TextOverflow.ellipsis)),
-          if (editMode) ...[
-            IconButton(icon: const Icon(Icons.add_circle_outline),
-              tooltip: 'Add control', onPressed: showAddControls),
-            IconButton(icon: const Icon(Icons.keyboard),
-              tooltip: 'Map selected control',
-              onPressed: selectedId == null ? null : mapSelected),
-            IconButton(icon: const Icon(Icons.drive_file_rename_outline),
-              tooltip: 'Rename selected control',
-              onPressed: selectedId == null ? null : renameSelected),
-            IconButton(icon: const Icon(Icons.delete_outline),
-              tooltip: 'Remove selected control',
-              onPressed: selectedId == null ? null : deleteSelected),
-          ],
+  Widget _controllerScreen() => Stack(children: [
+    Positioned.fill(child: ControllerCanvas(
+      controls: controls,
+      editMode: editMode,
+      mappings: mappings,
+      held: held,
+      selectedId: selectedId,
+      onSelect: (id) => setState(() => selectedId = id),
+      onGeometryChanged: () => setState(() {}),
+      onDown: press,
+      onUp: release,
+    )),
+    if (editMode) Positioned(
+      left: 0, right: 0, bottom: 0,
+      child: SafeArea(top: false, child: Container(
+        color: const Color(0xED1D2B40),
+        child: Row(mainAxisAlignment: MainAxisAlignment.center, children: [
+          IconButton(tooltip: 'Add', icon: const Icon(Icons.add_circle_outline),
+            onPressed: showAddControls),
+          IconButton(tooltip: 'Map selected', icon: const Icon(Icons.keyboard),
+            onPressed: selectedId == null || !connected ? null : mapSelected),
+          IconButton(tooltip: 'Rename', icon: const Icon(Icons.drive_file_rename_outline),
+            onPressed: selectedId == null ? null : renameSelected),
+          IconButton(tooltip: 'Delete', icon: const Icon(Icons.delete_outline),
+            onPressed: selectedId == null ? null : deleteSelected),
           TextButton.icon(onPressed: changeMode,
-            icon: Icon(editMode ? Icons.check : Icons.edit, size: 17),
-            label: Text(editMode ? 'Done' : 'Edit')),
-          IconButton(icon: const Icon(Icons.link_off),
-            tooltip: 'Disconnect', onPressed: disconnect),
+            icon: const Icon(Icons.check), label: const Text('Done')),
         ]),
-      ),
-      if (message != 'Connected')
-        Padding(padding: const EdgeInsets.symmetric(horizontal: 8),
-          child: Text(message, maxLines: 1,
-            style: const TextStyle(color: Colors.orangeAccent))),
-      Expanded(child: Padding(padding: const EdgeInsets.fromLTRB(6, 0, 6, 6),
-        child: ControllerCanvas(
-          controls: controls,
-          editMode: editMode,
-          mappings: mappings,
-          held: held,
-          selectedId: selectedId,
-          onSelect: (id) => setState(() => selectedId = id),
-          onGeometryChanged: () => setState(() {}),
-          onDown: press,
-          onUp: release,
+      )),
+    ),
+    Positioned(top: 0, left: 0, right: 0,
+      child: SafeArea(bottom: false, child: Align(
+        alignment: Alignment.topCenter,
+        child: IconButton.filledTonal(
+          tooltip: 'Main menu',
+          onPressed: () {
+            releaseAll();
+            setState(() => menuOpen = !menuOpen);
+          },
+          icon: const Icon(Icons.menu),
         ),
       )),
-    ]);
-  });
+    ),
+    if (menuOpen) Positioned.fill(child: GestureDetector(
+      behavior: HitTestBehavior.translucent,
+      onTap: () => setState(() => menuOpen = false),
+      child: Align(alignment: Alignment.topCenter,
+        child: SafeArea(child: Padding(
+          padding: EdgeInsets.only(top: MediaQuery.sizeOf(context).height * 0.11),
+          child: FractionallySizedBox(widthFactor: 0.42, heightFactor: 0.7,
+            child: Material(color: const Color(0xFF24354D),
+              elevation: 12, borderRadius: BorderRadius.circular(16),
+              child: Padding(padding: const EdgeInsets.all(12),
+                child: Column(children: [
+                  Expanded(child: GridView.count(
+                    crossAxisCount: 2,
+                    childAspectRatio: 2.5,
+                    mainAxisSpacing: 8, crossAxisSpacing: 8,
+                    children: [
+                      _menuButton('Library', Icons.library_books_outlined, () {
+                        setState(() => menuOpen = false);
+                        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+                          content: Text('Library arrives in Phase 2D')));
+                      }),
+                      _menuButton('Editor', Icons.edit_outlined, () {
+                        setState(() => menuOpen = false);
+                        if (!editMode) changeMode();
+                      }),
+                      _menuButton('Mapping', Icons.keyboard_outlined, connected ? () {
+                        setState(() => menuOpen = false);
+                        if (!editMode) changeMode();
+                        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+                          content: Text('Select a control, then tap keyboard to map. Dedicated mode follows in Phase 2E.')));
+                      } : null),
+                      _menuButton('Play Mode', Icons.sports_esports, connected ? () {
+                        setState(() => menuOpen = false);
+                        if (editMode) changeMode();
+                      } : null),
+                    ],
+                  )),
+                  const SizedBox(height: 8),
+                  SizedBox(width: double.infinity, child: _menuButton(
+                    connected ? connectedHostName : 'Connect to Device',
+                    Icons.devices,
+                    () async {
+                      setState(() => menuOpen = false);
+                      if (connected) {
+                        final disconnectNow = await showDialog<bool>(context: context,
+                          builder: (ctx) => AlertDialog(
+                            title: const Text('Connected Device'),
+                            content: Text('$connectedHostName\n${ip.text}'),
+                            actions: [
+                              TextButton(onPressed: () {
+                                Navigator.pop(ctx, false);
+                                openHome();
+                              }, child: const Text('Home')),
+                              TextButton(onPressed: () => Navigator.pop(ctx, false),
+                                child: const Text('Close')),
+                              FilledButton(onPressed: () => Navigator.pop(ctx, true),
+                                child: const Text('Disconnect')),
+                            ],
+                          ));
+                        if (disconnectNow == true) await disconnect();
+                      } else {
+                        await showConnectDialog();
+                      }
+                    },
+                  )),
+                ]),
+              ),
+            ),
+          ),
+        )),
+      ),
+    )),
+  ]);
+
+  Widget _menuButton(String title, IconData icon, VoidCallback? action) =>
+    FilledButton.tonalIcon(onPressed: action,
+      icon: Icon(icon, size: 18), label: Text(title,
+        textAlign: TextAlign.center, maxLines: 2,
+        overflow: TextOverflow.ellipsis));
 
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    discoveryTimer?.cancel();
     releaseAll();
     subscription?.cancel();
     socket?.close();

@@ -9,13 +9,31 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'windows-host'))
 import host
 
-class InputAbiTests(unittest.TestCase):
-    def test_sendinput_structure_matches_windows_abi(self):
-        # The largest union member must be MOUSEINPUT, not KEYBDINPUT.
-        self.assertEqual(ctypes.sizeof(host.INPUT_UNION),
-                         ctypes.sizeof(host.MOUSEINPUT))
+
+
+class InputLayoutTests(unittest.TestCase):
+    def test_sendinput_abi_matches_windows_sizes(self):
         expected = 40 if ctypes.sizeof(ctypes.c_void_p) == 8 else 28
         self.assertEqual(ctypes.sizeof(host.INPUT), expected)
+
+
+class DiscoveryTests(unittest.IsolatedAsyncioTestCase):
+    async def test_discovery_responds_without_pairing_pin(self):
+        import discovery
+        replies = []
+
+        class FakeTransport:
+            def sendto(self, payload, target):
+                replies.append((json.loads(payload), target))
+
+        protocol = discovery.DiscoveryProtocol()
+        protocol.connection_made(FakeTransport())
+        protocol.datagram_received(b'unrelated traffic', ('127.0.0.1', 1234))
+        self.assertEqual(replies, [])
+        protocol.datagram_received(discovery.PROBE, ('127.0.0.1', 1234))
+        self.assertEqual(len(replies), 1)
+        self.assertEqual(replies[0][0]['type'], 'as_gamepad_host')
+        self.assertNotIn('pin', replies[0][0])
 
 class FakeSocket:
     def __init__(self, events):

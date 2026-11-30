@@ -5,10 +5,11 @@ import 'package:as_controller/controller_canvas.dart';
 
 void main() {
   testWidgets('pairing screen displays connection fields', (tester) async {
-    await tester.pumpWidget(const AsControllerApp());
-    expect(find.text('AS Controller'), findsOneWidget);
-    expect(find.text('Connect to PC'), findsOneWidget);
-    expect(find.byType(TextField), findsNWidgets(3));
+    await tester.pumpWidget(const AsGamepadApp());
+    expect(find.text('AS Gamepad'), findsOneWidget);
+    expect(find.text('Gamepad'), findsOneWidget);
+    expect(find.text('Available Devices'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
   });
 
   test('default canvas preserves Phase 1 directional IDs', () {
