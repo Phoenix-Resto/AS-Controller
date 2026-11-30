@@ -29,4 +29,17 @@ void main() {
     expect(control.x + control.width, lessThanOrEqualTo(1));
     expect(control.y, greaterThanOrEqualTo(0));
   });
+
+  test('rotated control still uses normalized geometry and same input identifiers', () {
+    final control = CanvasControl(id: 'direction2', label: 'D-pad',
+    kind: ControlKind.dpad, x: 0.65, y: 0.55,
+    width: 0.25, height: 0.35, rotation: 0.2617993877991494);
+    control.clampToCanvas();
+    expect(control.inputIds, [
+    'direction2_up', 'direction2_down',
+    'direction2_left', 'direction2_right',
+  ]);
+    expect(control.rotation, greaterThan(0));
+    expect(control.x + control.width, lessThanOrEqualTo(1));
+  });
 }

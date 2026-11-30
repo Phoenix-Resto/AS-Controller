@@ -6,12 +6,14 @@ enum ControlKind { button, joystick, dpad }
 
 class CanvasControl {
   CanvasControl({required this.id, required this.label, required this.kind,
-    required this.x, required this.y, required this.width, required this.height});
+    required this.x, required this.y, required this.width, required this.height,
+    this.rotation = 0});
 
   final String id;
   String label;
   final ControlKind kind;
   double x, y, width, height;
+  double rotation;
 
   List<String> get inputIds {
     if (kind == ControlKind.button) return [id];
@@ -227,7 +229,7 @@ class _ControllerCanvasState extends State<ControllerCanvas> {
     );
 
     if (!widget.editMode) {
-      return Listener(
+      return Transform.rotate(angle: control.rotation, child: Listener(
         behavior: HitTestBehavior.opaque,
         onPointerDown: (event) => _pointer(control, event.pointer,
           event.localPosition, Size(control.width * area.width,
@@ -238,9 +240,9 @@ class _ControllerCanvasState extends State<ControllerCanvas> {
         onPointerUp: (event) => _endPointer(control, event.pointer),
         onPointerCancel: (event) => _endPointer(control, event.pointer),
         child: content,
-      );
+      ));
     }
-    return Stack(children: [
+    return Transform.rotate(angle: control.rotation, child: Stack(children: [
       Positioned.fill(child: GestureDetector(
         behavior: HitTestBehavior.opaque,
         onTap: () => widget.onSelect(control.id),
@@ -270,7 +272,7 @@ class _ControllerCanvasState extends State<ControllerCanvas> {
           ),
         ),
       ),
-    ]);
+    ]));
   }
 }
 

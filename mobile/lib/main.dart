@@ -43,6 +43,7 @@ class _ControllerPageState extends State<ControllerPage>
   bool editMode = false;
   bool workspaceOpen = false;
   bool menuOpen = false;
+  bool libraryOpen = false;
   bool scanning = false;
   String connectedHostName = '';
   List<DiscoveredHost> discovered = [];
@@ -100,12 +101,18 @@ class _ControllerPageState extends State<ControllerPage>
 
   void openWorkspace() {
     releaseAll();
-    setState(() { workspaceOpen = true; menuOpen = false; editMode = false; });
+    setState(() {
+      workspaceOpen = true;
+      menuOpen = false;
+      libraryOpen = false;
+      editMode = false;
+      selectedId = null;
+    });
   }
 
   void openHome() {
     releaseAll();
-    setState(() { workspaceOpen = false; menuOpen = false; editMode = false; });
+    setState(() { workspaceOpen = false; menuOpen = false; libraryOpen = false; editMode = false; });
     _scanHosts();
   }
 
@@ -251,13 +258,32 @@ class _ControllerPageState extends State<ControllerPage>
     send({'type': 'up', 'control': control});
   }
 
-  void changeMode() {
+  void _enterEditor() {
     releaseAll();
     setState(() {
-      editMode = !editMode;
-      selectedId = editMode ? (controls.isEmpty ? null : controls.last.id) : null;
+      menuOpen = false;
+      libraryOpen = false;
+      editMode = true;
+      selectedId ??= controls.isEmpty ? null : controls.last.id;
     });
   }
+
+  void _enterPlay() {
+    releaseAll();
+    setState(() {
+      menuOpen = false;
+      libraryOpen = false;
+      editMode = false;
+      selectedId = null;
+    });
+  }
+
+  void _openLibrary() {
+    releaseAll();
+    setState(() { menuOpen = false; libraryOpen = true; });
+  }
+
+  void _closeLibrary() => setState(() => libraryOpen = false);
 
   void _addControl(ControlKind kind, String label, {double? x, double? y}) {
     final id = 'custom_${nextControlId++}';
@@ -277,7 +303,7 @@ class _ControllerPageState extends State<ControllerPage>
     });
   }
 
-  Future<void> showAddControls() async {
+  Future<void> showAddControls({String? category}) async {
     final choice = await showModalBottomSheet<String>(
       context: context,
       isScrollControlled: true,
@@ -285,18 +311,18 @@ class _ControllerPageState extends State<ControllerPage>
         padding: const EdgeInsets.all(12),
         child: Column(mainAxisSize: MainAxisSize.min, children: [
           Text('Add to canvas', style: Theme.of(sheet).textTheme.titleLarge),
-          ListTile(leading: const Icon(Icons.radio_button_checked),
+          if (category != 'Movement') ListTile(leading: const Icon(Icons.radio_button_checked),
             title: const Text('Single button'),
             onTap: () => Navigator.pop(sheet, 'button')),
-          ListTile(leading: const Icon(Icons.sports_esports),
+          if (category != 'Action') ListTile(leading: const Icon(Icons.sports_esports),
             title: const Text('Digital joystick'),
             subtitle: const Text('Four keys + diagonals'),
             onTap: () => Navigator.pop(sheet, 'joystick')),
-          ListTile(leading: const Icon(Icons.control_camera),
+          if (category != 'Action') ListTile(leading: const Icon(Icons.control_camera),
             title: const Text('D-pad'),
             subtitle: const Text('Four directional keys'),
             onTap: () => Navigator.pop(sheet, 'dpad')),
-          ListTile(leading: const Icon(Icons.apps),
+          if (category != 'Movement') ListTile(leading: const Icon(Icons.apps),
             title: const Text('A / B / X / Y cluster'),
             subtitle: const Text('Adds four independent buttons'),
             onTap: () => Navigator.pop(sheet, 'cluster')),
@@ -335,6 +361,26 @@ class _ControllerPageState extends State<ControllerPage>
       ));
     if (!mounted || label == null || label.isEmpty) return;
     setState(() => selected.label = label);
+  }
+
+  void duplicateSelected() {
+    final selected = controls.where((c) => c.id == selectedId).firstOrNull;
+    if (selected == null) return;
+    final copy = CanvasControl(
+      id: 'custom_${nextControlId++}', label: selected.label,
+      kind: selected.kind,
+      x: selected.x + 0.04, y: selected.y + 0.04,
+      width: selected.width, height: selected.height,
+      rotation: selected.rotation,
+    )..clampToCanvas();
+    // Mappings are deliberately NOT copied: every active PC key has one owner.
+    setState(() { controls.add(copy); selectedId = copy.id; });
+  }
+
+  void rotateSelected() {
+    final selected = controls.where((c) => c.id == selectedId).firstOrNull;
+    if (selected == null) return;
+    setState(() => selected.rotation += 0.2617993877991494); // 15 degrees
   }
 
   void deleteSelected() {
@@ -421,7 +467,9 @@ class _ControllerPageState extends State<ControllerPage>
   @override
   Widget build(BuildContext context) => Scaffold(
     backgroundColor: const Color(0xFF101B2A),
-    body: workspaceOpen ? _controllerScreen() : _homeScreen(),
+    body: workspaceOpen
+        ? (libraryOpen ? _libraryScreen() : _controllerScreen())
+        : _homeScreen(),
   );
 
   Widget _homeScreen() => SafeArea(child: LayoutBuilder(
@@ -473,36 +521,27 @@ class _ControllerPageState extends State<ControllerPage>
     ),
   ));
 
+  Widget _canvas() => ControllerCanvas(
+    controls: controls,
+    editMode: editMode,
+    mappings: mappings,
+    held: held,
+    selectedId: selectedId,
+    onSelect: (id) => setState(() => selectedId = id),
+    onGeometryChanged: () => setState(() {}),
+    onDown: press,
+    onUp: release,
+  );
+
   Widget _controllerScreen() => Stack(children: [
-    Positioned.fill(child: ControllerCanvas(
-      controls: controls,
-      editMode: editMode,
-      mappings: mappings,
-      held: held,
-      selectedId: selectedId,
-      onSelect: (id) => setState(() => selectedId = id),
-      onGeometryChanged: () => setState(() {}),
-      onDown: press,
-      onUp: release,
-    )),
-    if (editMode) Positioned(
-      left: 0, right: 0, bottom: 0,
-      child: SafeArea(top: false, child: Container(
-        color: const Color(0xED1D2B40),
-        child: Row(mainAxisAlignment: MainAxisAlignment.center, children: [
-          IconButton(tooltip: 'Add', icon: const Icon(Icons.add_circle_outline),
-            onPressed: showAddControls),
-          IconButton(tooltip: 'Map selected', icon: const Icon(Icons.keyboard),
-            onPressed: selectedId == null || !connected ? null : mapSelected),
-          IconButton(tooltip: 'Rename', icon: const Icon(Icons.drive_file_rename_outline),
-            onPressed: selectedId == null ? null : renameSelected),
-          IconButton(tooltip: 'Delete', icon: const Icon(Icons.delete_outline),
-            onPressed: selectedId == null ? null : deleteSelected),
-          TextButton.icon(onPressed: changeMode,
-            icon: const Icon(Icons.check), label: const Text('Done')),
-        ]),
-      )),
-    ),
+    Positioned.fill(child: editMode
+        ? Row(children: [
+            Expanded(flex: 7, child: _canvas()),
+            Expanded(flex: 3, child: _editorTools()),
+          ])
+        : _canvas()),
+    // Menu is overlaid on the existing workspace; the canvas is never rebuilt
+    // from preset data when moving between Edit and Play.
     Positioned(top: 0, left: 0, right: 0,
       child: SafeArea(bottom: false, child: Align(
         alignment: Alignment.topCenter,
@@ -516,85 +555,166 @@ class _ControllerPageState extends State<ControllerPage>
         ),
       )),
     ),
-    if (menuOpen) Positioned.fill(child: GestureDetector(
-      behavior: HitTestBehavior.translucent,
-      onTap: () => setState(() => menuOpen = false),
-      child: Align(alignment: Alignment.topCenter,
+    if (menuOpen) _menuOverlay(),
+  ]);
+
+  Widget _editorTools() => ColoredBox(
+    color: const Color(0xFF1D2B40),
+    child: SafeArea(left: false, top: false, child: LayoutBuilder(
+      builder: (context, limits) => SingleChildScrollView(
+        padding: EdgeInsets.all(limits.maxWidth * 0.04),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            // Avoid a fixed height; controls adapt to the available 30% width.
+            Text('Editor', style: Theme.of(context).textTheme.titleMedium),
+            Text('${controls.length} controls',
+              style: Theme.of(context).textTheme.bodySmall),
+            const Divider(),
+            _editorAction(Icons.add_circle_outline, 'All controls',
+              () => showAddControls()),
+            _editorAction(Icons.gamepad_outlined, 'Movement',
+              () => showAddControls(category: 'Movement')),
+            _editorAction(Icons.radio_button_checked, 'Action',
+              () => showAddControls(category: 'Action')),
+            _editorAction(Icons.settings_input_component, 'Shoulders', null),
+            _editorAction(Icons.menu, 'Menu controls', null),
+            _editorAction(Icons.mouse, 'Mouse', null),
+            _editorAction(Icons.auto_awesome, 'Advanced', null),
+            const Divider(),
+            Text(selectedId == null ? 'Select a control on the canvas' :
+              'Selected: ${controls.where((c) => c.id == selectedId).firstOrNull?.label ?? "None"}',
+              maxLines: 2, overflow: TextOverflow.ellipsis),
+            _editorAction(Icons.keyboard, 'Map keys',
+              selectedId != null && connected ? mapSelected : null),
+            _editorAction(Icons.drive_file_rename_outline, 'Rename',
+              selectedId != null ? renameSelected : null),
+            _editorAction(Icons.copy, 'Duplicate',
+              selectedId != null ? duplicateSelected : null),
+            _editorAction(Icons.rotate_right, 'Rotate 15°',
+              selectedId != null ? rotateSelected : null),
+            _editorAction(Icons.delete_outline, 'Delete',
+              selectedId != null ? deleteSelected : null),
+            const Divider(),
+            _editorAction(Icons.check, 'Done editing', _enterPlay),
+          ],
+        ),
+      ),
+    )),
+  );
+
+  Widget _editorAction(IconData icon, String title, VoidCallback? action) =>
+    TextButton.icon(
+      onPressed: action,
+      style: TextButton.styleFrom(alignment: Alignment.centerLeft),
+      icon: Icon(icon),
+      label: Text(title, maxLines: 2, overflow: TextOverflow.ellipsis),
+    );
+
+  Widget _menuOverlay() => Positioned.fill(
+    child: Stack(children: [
+      Positioned.fill(child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: () => setState(() => menuOpen = false),
+        child: const ColoredBox(color: Color(0x55000000)),
+      )),
+      Align(alignment: Alignment.topCenter,
         child: SafeArea(child: Padding(
-          padding: EdgeInsets.only(top: MediaQuery.sizeOf(context).height * 0.11),
-          child: FractionallySizedBox(widthFactor: 0.42, heightFactor: 0.7,
+          padding: EdgeInsets.only(
+            top: MediaQuery.sizeOf(context).height * 0.11),
+          child: FractionallySizedBox(
+            widthFactor: 0.52,
             child: Material(color: const Color(0xFF24354D),
               elevation: 12, borderRadius: BorderRadius.circular(16),
-              child: Padding(padding: const EdgeInsets.all(12),
-                child: Column(children: [
-                  Expanded(child: GridView.count(
+              child: Padding(
+                padding: const EdgeInsets.all(10),
+                child: Column(mainAxisSize: MainAxisSize.min, children: [
+                  GridView.count(
+                    shrinkWrap: true,
+                    physics: const NeverScrollableScrollPhysics(),
                     crossAxisCount: 2,
-                    childAspectRatio: 2.5,
-                    mainAxisSpacing: 8, crossAxisSpacing: 8,
+                    childAspectRatio: 3.1,
+                    mainAxisSpacing: 6, crossAxisSpacing: 6,
                     children: [
-                      _menuButton('Library', Icons.library_books_outlined, () {
-                        setState(() => menuOpen = false);
-                        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-                          content: Text('Library arrives in Phase 2D')));
-                      }),
-                      _menuButton('Editor', Icons.edit_outlined, () {
-                        setState(() => menuOpen = false);
-                        if (!editMode) changeMode();
-                      }),
-                      _menuButton('Mapping', Icons.keyboard_outlined, connected ? () {
-                        setState(() => menuOpen = false);
-                        if (!editMode) changeMode();
-                        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-                          content: Text('Select a control, then tap keyboard to map. Dedicated mode follows in Phase 2E.')));
-                      } : null),
-                      _menuButton('Play Mode', Icons.sports_esports, connected ? () {
-                        setState(() => menuOpen = false);
-                        if (editMode) changeMode();
-                      } : null),
+                      _menuButton('Library', Icons.library_books_outlined,
+                        _openLibrary),
+                      _menuButton('Editor', Icons.edit_outlined, _enterEditor),
+                      _menuButton('Mapping', Icons.keyboard_outlined,
+                        connected ? () {
+                          setState(() => menuOpen = false);
+                          _enterEditor();
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            const SnackBar(content: Text(
+                              'Choose a control and select Map keys. Full mapping mode is next.')));
+                        } : null),
+                      _menuButton('Play Mode', Icons.sports_esports,
+                        connected ? _enterPlay : null),
                     ],
-                  )),
+                  ),
                   const SizedBox(height: 8),
-                  SizedBox(width: double.infinity, child: _menuButton(
-                    connected ? connectedHostName : 'Connect to Device',
-                    Icons.devices,
-                    () async {
-                      setState(() => menuOpen = false);
-                      if (connected) {
-                        final disconnectNow = await showDialog<bool>(context: context,
-                          builder: (ctx) => AlertDialog(
-                            title: const Text('Connected Device'),
-                            content: Text('$connectedHostName\n${ip.text}'),
-                            actions: [
-                              TextButton(onPressed: () {
-                                Navigator.pop(ctx, false);
-                                openHome();
-                              }, child: const Text('Home')),
-                              TextButton(onPressed: () => Navigator.pop(ctx, false),
-                                child: const Text('Close')),
-                              FilledButton(onPressed: () => Navigator.pop(ctx, true),
-                                child: const Text('Disconnect')),
-                            ],
-                          ));
-                        if (disconnectNow == true) await disconnect();
-                      } else {
-                        await showConnectDialog();
-                      }
-                    },
-                  )),
+                  SizedBox(width: double.infinity,
+                    child: _menuButton(
+                      connected ? 'Connected: $connectedHostName' : 'Connect to Device',
+                      connected ? Icons.devices : Icons.add_link,
+                      _openDeviceMenu,
+                    )),
                 ]),
               ),
             ),
           ),
         )),
       ),
-    )),
-  ]);
+    ]),
+  );
+
+  Future<void> _openDeviceMenu() async {
+    releaseAll();
+    setState(() => menuOpen = false);
+    if (!connected) {
+      await showConnectDialog();
+      return;
+    }
+    final action = await showDialog<String>(context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Connected Device'),
+        content: Column(mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text(connectedHostName),
+            SelectableText(ip.text),
+            const Text('Connected over local Wi-Fi'),
+          ]),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, 'home'),
+            child: const Text('Home')),
+          TextButton(onPressed: () => Navigator.pop(ctx),
+            child: const Text('Close')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, 'disconnect'),
+            child: const Text('Disconnect')),
+        ],
+      ),
+    );
+    if (!mounted) return;
+    if (action == 'home') openHome();
+    if (action == 'disconnect') await disconnect();
+  }
+
+  Widget _libraryScreen() => SafeArea(child: Column(children: [
+    Row(children: [
+      IconButton(tooltip: 'Back to Gamepad',
+        onPressed: _closeLibrary, icon: const Icon(Icons.arrow_back)),
+      Expanded(child: Text('Library',
+        style: Theme.of(context).textTheme.headlineSmall)),
+    ]),
+    const Expanded(child: Center(child: Text(
+      'Preset and control browsing will be added in Phase 2D.'))),
+  ]));
 
   Widget _menuButton(String title, IconData icon, VoidCallback? action) =>
-    FilledButton.tonalIcon(onPressed: action,
-      icon: Icon(icon, size: 18), label: Text(title,
-        textAlign: TextAlign.center, maxLines: 2,
-        overflow: TextOverflow.ellipsis));
+    FilledButton.tonalIcon(
+      onPressed: action,
+      icon: Icon(icon, size: 18),
+      label: Text(title, textAlign: TextAlign.center,
+        maxLines: 2, overflow: TextOverflow.ellipsis),
+    );
 
   @override
   void dispose() {
