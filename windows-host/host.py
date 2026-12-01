@@ -14,14 +14,35 @@ from discovery import start_discovery
 
 PORT = 8765
 
-# Explicit, predictable keyboard vocabulary for version 1.
+# Canonical keyboard IDs. SHIFT/CTRL/ALT refer to the LEFT physical key.
+# IDs never alias another key: the host enforces exclusive ownership.
 KEYS = {**{chr(n): n for n in range(65, 91)},
         **{str(n): 48 + n for n in range(10)},
+        **{f'F{n}': 0x6F + n for n in range(1, 25)},
+        **{f'NUM{n}': 0x60 + n for n in range(10)},
         'UP': 0x26, 'DOWN': 0x28, 'LEFT': 0x25, 'RIGHT': 0x27,
         'SPACE': 0x20, 'ENTER': 0x0D, 'ESC': 0x1B, 'TAB': 0x09,
-        'SHIFT': 0x10, 'CTRL': 0x11, 'ALT': 0x12, 'BACKSPACE': 0x08,
-        **{f'F{n}': 0x6F + n for n in range(1, 13)}}
-EXTENDED = {'UP', 'DOWN', 'LEFT', 'RIGHT', 'CTRL', 'ALT'}
+        'SHIFT': 0xA0, 'RSHIFT': 0xA1,
+        'CTRL': 0xA2, 'RCTRL': 0xA3,
+        'ALT': 0xA4, 'RALT': 0xA5,
+        'BACKSPACE': 0x08,
+        'HOME': 0x24, 'END': 0x23, 'PAGEUP': 0x21,
+        'PAGEDOWN': 0x22, 'INSERT': 0x2D, 'DELETE': 0x2E,
+        'NUMENTER': 0x0D, 'NUMDECIMAL': 0x6E,
+        'NUMADD': 0x6B, 'NUMSUBTRACT': 0x6D,
+        'NUMMULTIPLY': 0x6A, 'NUMDIVIDE': 0x6F,
+        'MINUS': 0xBD, 'EQUALS': 0xBB,
+        'LBRACKET': 0xDB, 'RBRACKET': 0xDD,
+        'SEMICOLON': 0xBA, 'APOSTROPHE': 0xDE,
+        'COMMA': 0xBC, 'PERIOD': 0xBE,
+        'SLASH': 0xBF, 'BACKSLASH': 0xDC, 'GRAVE': 0xC0,
+        'CAPSLOCK': 0x14, 'NUMLOCK': 0x90, 'SCROLLLOCK': 0x91,
+        'PRINTSCREEN': 0x2C, 'PAUSE': 0x13,
+        'LWIN': 0x5B, 'RWIN': 0x5C, 'APPS': 0x5D}
+# E0-prefixed scan codes, distinct from keys with the same base scancode.
+EXTENDED = {'UP', 'DOWN', 'LEFT', 'RIGHT', 'RCTRL', 'RALT',
+            'HOME', 'END', 'PAGEUP', 'PAGEDOWN', 'INSERT', 'DELETE',
+            'NUMENTER', 'NUMDIVIDE', 'LWIN', 'RWIN', 'APPS', 'PRINTSCREEN'}
 
 # Correct Windows INPUT ABI: the union must fit mouse, keyboard and hardware.
 ULONG_PTR = ctypes.c_size_t
@@ -64,6 +85,8 @@ def inject(key: str, down: bool) -> None:
     if platform.system() != 'Windows':
         raise RuntimeError('Keyboard injection requires Windows')
     scan = MapVirtualKeyW(KEYS[key], 0)
+    if key == 'PAUSE':
+        scan = 0x45  # Pause/Break has a special scan-code sequence.
     if not scan:
         raise RuntimeError(f'No scancode for {key}')
     flags = 0x0008 | (0x0001 if key in EXTENDED else 0) | (0 if down else 0x0002)

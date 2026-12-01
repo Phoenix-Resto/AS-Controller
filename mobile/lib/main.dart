@@ -8,6 +8,8 @@ import 'controller_canvas.dart';
 import 'host_discovery.dart';
 import 'preset_library.dart';
 import 'preset_library_screen.dart';
+import 'keyboard_picker.dart';
+import 'keyboard_catalog.dart';
 
 void main() => runApp(const AsGamepadApp());
 
@@ -43,6 +45,7 @@ class _ControllerPageState extends State<ControllerPage>
   bool connected = false;
   bool connecting = false;
   bool editMode = false;
+  bool mappingMode = false;
   bool workspaceOpen = false;
   bool menuOpen = false;
   bool libraryOpen = false;
@@ -108,13 +111,14 @@ class _ControllerPageState extends State<ControllerPage>
       menuOpen = false;
       libraryOpen = false;
       editMode = false;
+      mappingMode = false;
       selectedId = null;
     });
   }
 
   void openHome() {
     releaseAll();
-    setState(() { workspaceOpen = false; menuOpen = false; libraryOpen = false; editMode = false; });
+    setState(() { workspaceOpen = false; menuOpen = false; libraryOpen = false; editMode = false; mappingMode = false; });
     _scanHosts();
   }
 
@@ -189,6 +193,7 @@ class _ControllerPageState extends State<ControllerPage>
               setState(() {
                 connected = true;
                 editMode = false;
+                mappingMode = false;
                 workspaceOpen = true;
                 menuOpen = false;
                 message = 'Connected';
@@ -227,6 +232,7 @@ class _ControllerPageState extends State<ControllerPage>
       mappings = {};
       assignments = [];
       selectedId = null;
+      mappingMode = false;
       message = reason;
     });
   }
@@ -243,12 +249,13 @@ class _ControllerPageState extends State<ControllerPage>
         mappings = {};
         assignments = [];
         selectedId = null;
+        mappingMode = false;
       });
     }
   }
 
   void press(String control) {
-    if (!connected || editMode || !mappings.containsKey(control) ||
+    if (!connected || editMode || mappingMode || !mappings.containsKey(control) ||
         !held.add(control)) { return; }
     setState(() {});
     send({'type': 'down', 'control': control});
@@ -266,6 +273,7 @@ class _ControllerPageState extends State<ControllerPage>
       menuOpen = false;
       libraryOpen = false;
       editMode = true;
+      mappingMode = false;
       selectedId ??= controls.isEmpty ? null : controls.last.id;
     });
   }
@@ -276,8 +284,51 @@ class _ControllerPageState extends State<ControllerPage>
       menuOpen = false;
       libraryOpen = false;
       editMode = false;
+      mappingMode = false;
       selectedId = null;
     });
+  }
+
+  void _enterMapping() {
+    if (!connected) { return; }
+    releaseAll();
+    setState(() {
+      menuOpen = false;
+      libraryOpen = false;
+      editMode = false;
+      mappingMode = true;
+      selectedId = null;
+    });
+  }
+
+  Future<void> _mapCanvasControl(CanvasControl control) async {
+    if (!mappingMode || !connected) { return; }
+    if (control.kind == ControlKind.button) {
+      await editMapping(control.id, label: control.label);
+      return;
+    }
+    final direction = await showModalBottomSheet<String>(context: context,
+      builder: (ctx) => SafeArea(child: Column(mainAxisSize: MainAxisSize.min,
+        children: [
+          ListTile(title: Text('Map ${control.label} direction')),
+          for (final name in ['up', 'down', 'left', 'right'])
+            ListTile(
+              leading: Icon(switch (name) {
+                'up' => Icons.arrow_upward,
+                'down' => Icons.arrow_downward,
+                'left' => Icons.arrow_back,
+                _ => Icons.arrow_forward,
+              }),
+              title: Text(name.toUpperCase()),
+              subtitle: Text(keyboardLabel(mappings[
+                control.id == 'move' ? name : '${control.id}_$name'] ?? 'Unmapped')),
+              onTap: () => Navigator.pop(ctx, name)),
+        ],
+      )));
+    if (direction != null && mounted) {
+      final id = control.id == 'move' ? direction : '${control.id}_$direction';
+      await editMapping(id, label: '${control.label} $direction');
+    }
   }
 
   void _openLibrary() {
@@ -432,34 +483,12 @@ class _ControllerPageState extends State<ControllerPage>
     final selected = await showModalBottomSheet<String>(
       context: context,
       isScrollControlled: true,
-      builder: (ctx) => SafeArea(child: SizedBox(
-        height: MediaQuery.sizeOf(ctx).height * 0.78,
-        child: Padding(padding: const EdgeInsets.all(12),
-          child: Column(children: [
-            Text('Assign ${label ?? control}',
-              style: Theme.of(ctx).textTheme.titleLarge),
-            const SizedBox(height: 8),
-            Expanded(child: ListView(children: [
-              ListTile(title: const Text('Unassign'),
-                onTap: () => Navigator.pop(ctx, '')),
-              for (final key in availableKeys)
-                Builder(builder: (ctx) {
-                  final owners = assignments.whereType<Map>().where(
-                    (item) => item['key'] == key).toList();
-                  final occupied = owners.isNotEmpty && current != key;
-                  return ListTile(
-                    title: Text(key),
-                    subtitle: occupied ? Text('Taken: '
-                        '${owners.first['device']} / ${owners.first['control']}') : null,
-                    enabled: !occupied,
-                    selected: current == key,
-                    onTap: occupied ? null : () => Navigator.pop(ctx, key),
-                  );
-                }),
-            ])),
-          ]),
-        ),
-      )),
+      builder: (ctx) => KeyboardPicker(
+        controlLabel: label ?? control,
+        current: current,
+        supportedKeys: availableKeys,
+        assignments: assignments,
+      ),
     );
     if (selected == null) { return; }
     release(control);
@@ -526,6 +555,8 @@ class _ControllerPageState extends State<ControllerPage>
   Widget _canvas() => ControllerCanvas(
     controls: controls,
     editMode: editMode,
+    mappingMode: mappingMode,
+    onMapControl: _mapCanvasControl,
     mappings: mappings,
     held: held,
     selectedId: selectedId,
@@ -641,13 +672,7 @@ class _ControllerPageState extends State<ControllerPage>
                         _openLibrary),
                       _menuButton('Editor', Icons.edit_outlined, _enterEditor),
                       _menuButton('Mapping', Icons.keyboard_outlined,
-                        connected ? () {
-                          setState(() => menuOpen = false);
-                          _enterEditor();
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            const SnackBar(content: Text(
-                              'Choose a control and select Map keys. Full mapping mode is next.')));
-                        } : null),
+                        connected ? _enterMapping : null),
                       _menuButton('Play Mode', Icons.sports_esports,
                         connected ? _enterPlay : null),
                     ],
@@ -730,6 +755,7 @@ class _ControllerPageState extends State<ControllerPage>
       selectedId = null;
       libraryOpen = false;
       editMode = false;
+      mappingMode = false;
       menuOpen = false;
     });
   }

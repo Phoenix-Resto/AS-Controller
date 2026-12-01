@@ -1,0 +1,6 @@
+From Project Root:
+.\windows-host\.venv\Scripts\python.exe -m unittest discover -s tests -v
+
+From Mobile:
+flutter analyze
+flutter test

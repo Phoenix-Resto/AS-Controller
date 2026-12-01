@@ -56,13 +56,16 @@ List<CanvasControl> initialControls() => [
 /// respond to separate fingers without Flutter gesture-arena competition.
 class ControllerCanvas extends StatefulWidget {
   const ControllerCanvas({super.key, required this.controls,
-    required this.editMode, required this.mappings, required this.held,
+    required this.editMode, this.mappingMode = false, this.onMapControl,
+    required this.mappings, required this.held,
     required this.selectedId, required this.onSelect,
     required this.onGeometryChanged, required this.onDown,
     required this.onUp});
 
   final List<CanvasControl> controls;
   final bool editMode;
+  final bool mappingMode;
+  final ValueChanged<CanvasControl>? onMapControl;
   final Map<String, String> mappings;
   final Set<String> held;
   final String? selectedId;
@@ -81,7 +84,10 @@ class _ControllerCanvasState extends State<ControllerCanvas> {
   @override
   void didUpdateWidget(covariant ControllerCanvas oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (widget.editMode && !oldWidget.editMode) _releaseAllPointers();
+    if ((widget.editMode || widget.mappingMode) &&
+        !(oldWidget.editMode || oldWidget.mappingMode)) {
+      _releaseAllPointers();
+    }
   }
 
   void _releaseAllPointers() {
@@ -176,6 +182,20 @@ class _ControllerCanvasState extends State<ControllerCanvas> {
     },
   );
 
+  Widget _directionLabel(CanvasControl control, String direction,
+      String symbol, Alignment alignment) {
+    final id = _directionId(control, direction);
+    final showKey = widget.mappingMode || widget.editMode;
+    return Align(alignment: alignment, child: FittedBox(
+      fit: BoxFit.scaleDown,
+      child: Column(mainAxisSize: MainAxisSize.min, children: [
+        Text(symbol, style: const TextStyle(fontWeight: FontWeight.bold)),
+        if (showKey) Text(widget.mappings[id] ?? '—',
+          style: const TextStyle(fontSize: 11, color: Colors.amberAccent)),
+      ]),
+    ));
+  }
+
   Widget _controlWidget(CanvasControl control, Size area) {
     final chosen = widget.editMode && widget.selectedId == control.id;
     final mappedCount = control.inputIds.where(widget.mappings.containsKey).length;
@@ -204,14 +224,10 @@ class _ControllerCanvasState extends State<ControllerCanvas> {
           )),
         if (control.kind != ControlKind.button)
           ...[
-            const Align(alignment: Alignment.topCenter,
-              child: Text('↑', style: TextStyle(fontWeight: FontWeight.bold))),
-            const Align(alignment: Alignment.bottomCenter,
-              child: Text('↓', style: TextStyle(fontWeight: FontWeight.bold))),
-            const Align(alignment: Alignment.centerLeft,
-              child: Text('←', style: TextStyle(fontWeight: FontWeight.bold))),
-            const Align(alignment: Alignment.centerRight,
-              child: Text('→', style: TextStyle(fontWeight: FontWeight.bold))),
+            _directionLabel(control, 'up', '↑', Alignment.topCenter),
+            _directionLabel(control, 'down', '↓', Alignment.bottomCenter),
+            _directionLabel(control, 'left', '←', Alignment.centerLeft),
+            _directionLabel(control, 'right', '→', Alignment.centerRight),
           ]
         else
           Padding(padding: const EdgeInsets.all(3),
@@ -219,7 +235,7 @@ class _ControllerCanvasState extends State<ControllerCanvas> {
               child: Column(mainAxisSize: MainAxisSize.min, children: [
                 Text(control.label, style: const TextStyle(
                   fontSize: 24, fontWeight: FontWeight.w700)),
-                if (widget.editMode)
+                if (widget.editMode || widget.mappingMode)
                   Text(widget.mappings[control.id] ?? 'Unmapped',
                     style: const TextStyle(fontSize: 12)),
               ]),
@@ -228,6 +244,16 @@ class _ControllerCanvasState extends State<ControllerCanvas> {
       ]),
     );
 
+    if (widget.mappingMode) {
+      // In Mapping Mode, taps and long-presses select a control; no key
+      // events are sent to Windows, even on a long hold.
+      return Transform.rotate(angle: control.rotation, child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: () => widget.onMapControl?.call(control),
+        onLongPress: () => widget.onMapControl?.call(control),
+        child: content,
+      ));
+    }
     if (!widget.editMode) {
       return Transform.rotate(angle: control.rotation, child: Listener(
         behavior: HitTestBehavior.opaque,
