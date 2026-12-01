@@ -7,12 +7,14 @@ import platform
 import secrets
 import socket
 import sys
+import time
 from dataclasses import dataclass, field
 
 import websockets
 from discovery import start_discovery
 
 PORT = 8765
+HELD_INPUT_TIMEOUT_SECONDS = 8.0
 
 # Canonical keyboard IDs. SHIFT/CTRL/ALT refer to the LEFT physical key.
 # IDs never alias another key: the host enforces exclusive ownership.
@@ -102,6 +104,7 @@ class Client:
     mappings: dict[str, str] = field(default_factory=dict)
     pressed: set[str] = field(default_factory=set)
     authorized: bool = False
+    last_message_at: float = field(default_factory=time.monotonic)
 
 
 class ControllerServer:
@@ -138,8 +141,21 @@ class ControllerServer:
             except OSError as exc:
                 print('Key release error:', exc)
 
+    async def _held_input_watchdog(self, client: Client):
+        """Release held keys when an unresponsive phone stops sending heartbeats.
+
+        Reservation ownership remains until the connection is closed, so a
+        reconnecting phone cannot accidentally allow another to reuse a key.
+        """
+        while True:
+            await asyncio.sleep(1)
+            if client.pressed and time.monotonic() - client.last_message_at > HELD_INPUT_TIMEOUT_SECONDS:
+                for control in list(client.pressed):
+                    self.release(client, control)
+
     async def handler(self, ws):
         client = Client(ws)
+        watchdog = asyncio.create_task(self._held_input_watchdog(client))
         try:
             async for raw in ws:
                 try:
@@ -160,7 +176,10 @@ class ControllerServer:
                         await self.snapshot()
                         print('Connected:', client.name)
                         continue
+                    client.last_message_at = time.monotonic()
                     control = payload.get('control')
+                    if kind == 'heartbeat':
+                        continue
                     if kind == 'assign':
                         key = str(payload.get('key', '')).upper()
                         if not isinstance(control, str) or not (1 <= len(control) <= 64):
@@ -200,6 +219,8 @@ class ControllerServer:
         except websockets.exceptions.ConnectionClosed:
             pass
         finally:
+            watchdog.cancel()
+            await asyncio.gather(watchdog, return_exceptions=True)
             for held in list(client.pressed):
                 self.release(client, held)
             for key in list(client.mappings.values()):

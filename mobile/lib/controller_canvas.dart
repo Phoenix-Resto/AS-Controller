@@ -1,5 +1,6 @@
 import 'dart:math' as math;
 import 'package:flutter/material.dart';
+import 'digital_input_tracker.dart';
 
 /// Positions and sizes are fractions of the available canvas (0..1).
 enum ControlKind { button, joystick, dpad }
@@ -56,7 +57,7 @@ List<CanvasControl> initialControls() => [
 /// respond to separate fingers without Flutter gesture-arena competition.
 class ControllerCanvas extends StatefulWidget {
   const ControllerCanvas({super.key, required this.controls,
-    required this.editMode, this.mappingMode = false, this.onMapControl,
+    required this.editMode, this.mappingMode = false, this.inputEnabled = true, this.inputResetGeneration = 0, this.onMapControl,
     required this.mappings, required this.held,
     required this.selectedId, required this.onSelect,
     required this.onGeometryChanged, required this.onDown,
@@ -65,6 +66,8 @@ class ControllerCanvas extends StatefulWidget {
   final List<CanvasControl> controls;
   final bool editMode;
   final bool mappingMode;
+  final bool inputEnabled;
+  final int inputResetGeneration;
   final ValueChanged<CanvasControl>? onMapControl;
   final Map<String, String> mappings;
   final Set<String> held;
@@ -79,24 +82,23 @@ class ControllerCanvas extends StatefulWidget {
 }
 
 class _ControllerCanvasState extends State<ControllerCanvas> {
-  final Map<String, Map<int, Set<String>>> activePointers = {};
+  final DigitalInputTracker _inputs = DigitalInputTracker();
 
   @override
   void didUpdateWidget(covariant ControllerCanvas oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if ((widget.editMode || widget.mappingMode) &&
-        !(oldWidget.editMode || oldWidget.mappingMode)) {
+    // The parent releases keys before switching screens or opening the menu.
+    // Clear all local touch ownership too: stale pointer moves must not
+    // re-press a key after the mode changes.
+    if ((oldWidget.inputEnabled && !widget.inputEnabled) ||
+        oldWidget.inputResetGeneration != widget.inputResetGeneration ||
+        widget.editMode || widget.mappingMode) {
       _releaseAllPointers();
     }
   }
 
   void _releaseAllPointers() {
-    for (final entries in activePointers.values) {
-      for (final pressed in entries.values) {
-        for (final key in pressed) { widget.onUp(key); }
-      }
-    }
-    activePointers.clear();
+    _inputs.clear(onUp: widget.onUp);
   }
 
   @override
@@ -130,29 +132,15 @@ class _ControllerCanvasState extends State<ControllerCanvas> {
   }
 
   void _pointer(CanvasControl control, int pointer, Offset local, Size size) {
-    final byPointer = activePointers.putIfAbsent(control.id, () => {});
-    final before = byPointer[pointer] ?? <String>{};
-    final after = _directions(control, local, size);
-    for (final key in before.difference(after)) {
-      if (!byPointer.entries.any((e) => e.key != pointer && e.value.contains(key))) {
-        widget.onUp(key);
-      }
-    }
-    for (final key in after.difference(before)) {
-      if (!byPointer.entries.any((e) => e.key != pointer && e.value.contains(key))) {
-        widget.onDown(key);
-      }
-    }
-    byPointer[pointer] = after;
+    if (!widget.inputEnabled || widget.editMode || widget.mappingMode) { return; }
+    final inputs = control.kind == ControlKind.button &&
+        !(Offset.zero & size).contains(local)
+        ? <String>{} : _directions(control, local, size);
+    _inputs.update(pointer, inputs, onDown: widget.onDown, onUp: widget.onUp);
   }
 
-  void _endPointer(CanvasControl control, int pointer) {
-    final before = activePointers[control.id]?.remove(pointer) ?? {};
-    for (final key in before) {
-      if (!(activePointers[control.id]?.values.any((keys) => keys.contains(key)) ?? false)) {
-        widget.onUp(key);
-      }
-    }
+  void _endPointer(int pointer) {
+    _inputs.end(pointer, onUp: widget.onUp);
   }
 
   @override
@@ -263,8 +251,8 @@ class _ControllerCanvasState extends State<ControllerCanvas> {
         onPointerMove: (event) => _pointer(control, event.pointer,
           event.localPosition, Size(control.width * area.width,
             control.height * area.height)),
-        onPointerUp: (event) => _endPointer(control, event.pointer),
-        onPointerCancel: (event) => _endPointer(control, event.pointer),
+        onPointerUp: (event) => _endPointer(event.pointer),
+        onPointerCancel: (event) => _endPointer(event.pointer),
         child: content,
       ));
     }

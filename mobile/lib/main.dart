@@ -42,6 +42,7 @@ class _ControllerPageState extends State<ControllerPage>
   final deviceName = TextEditingController(text: 'Phone');
   WebSocket? socket;
   StreamSubscription<dynamic>? subscription;
+  Timer? heartbeatTimer;
   bool connected = false;
   bool connecting = false;
   bool editMode = false;
@@ -59,6 +60,7 @@ class _ControllerPageState extends State<ControllerPage>
   List<dynamic> assignments = [];
   List<String> availableKeys = [];
   final Set<String> held = {};
+  int inputResetGeneration = 0;
   final List<CanvasControl> controls = initialControls();
   String? selectedId;
   int nextControlId = 1;
@@ -78,7 +80,10 @@ class _ControllerPageState extends State<ControllerPage>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state != AppLifecycleState.resumed) { releaseAll(); }
+    if (state != AppLifecycleState.resumed) {
+      releaseAll();
+    }
+    if (mounted) { setState(() {}); }
   }
 
   Future<void> _enterControllerDisplay() async {
@@ -166,6 +171,7 @@ class _ControllerPageState extends State<ControllerPage>
   }
 
   void releaseAll() {
+    inputResetGeneration++;
     held.clear();
     send({'type': 'release_all'});
   }
@@ -199,6 +205,7 @@ class _ControllerPageState extends State<ControllerPage>
                 message = 'Connected';
                 availableKeys = List<String>.from(event['keys'] as List);
               });
+              _startHeartbeat();
               _enterControllerDisplay();
             case 'state':
               setState(() {
@@ -223,7 +230,17 @@ class _ControllerPageState extends State<ControllerPage>
     }
   }
 
+  void _startHeartbeat() {
+    heartbeatTimer?.cancel();
+    heartbeatTimer = Timer.periodic(const Duration(seconds: 2), (_) {
+      if (connected) { send({'type': 'heartbeat'}); }
+    });
+    send({'type': 'heartbeat'});
+  }
+
   void markDisconnected(String reason) {
+    heartbeatTimer?.cancel();
+    heartbeatTimer = null;
     held.clear();
     if (!mounted) { return; }
     setState(() {
@@ -239,6 +256,8 @@ class _ControllerPageState extends State<ControllerPage>
 
   Future<void> disconnect() async {
     releaseAll();
+    heartbeatTimer?.cancel();
+    heartbeatTimer = null;
     await subscription?.cancel();
     subscription = null;
     await socket?.close();
@@ -255,7 +274,8 @@ class _ControllerPageState extends State<ControllerPage>
   }
 
   void press(String control) {
-    if (!connected || editMode || mappingMode || !mappings.containsKey(control) ||
+    if (!connected || !workspaceOpen || libraryOpen || menuOpen ||
+        editMode || mappingMode || !mappings.containsKey(control) ||
         !held.add(control)) { return; }
     setState(() {});
     send({'type': 'down', 'control': control});
@@ -556,6 +576,9 @@ class _ControllerPageState extends State<ControllerPage>
     controls: controls,
     editMode: editMode,
     mappingMode: mappingMode,
+    inputEnabled: connected && !menuOpen && !libraryOpen &&
+        !editMode && !mappingMode,
+    inputResetGeneration: inputResetGeneration,
     onMapControl: _mapCanvasControl,
     mappings: mappings,
     held: held,
@@ -797,6 +820,7 @@ class _ControllerPageState extends State<ControllerPage>
     WidgetsBinding.instance.removeObserver(this);
     discoveryTimer?.cancel();
     activeDiscovery?.cancel();
+    heartbeatTimer?.cancel();
     releaseAll();
     subscription?.cancel();
     socket?.close();
