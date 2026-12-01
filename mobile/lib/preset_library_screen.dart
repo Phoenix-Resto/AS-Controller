@@ -6,11 +6,12 @@ import 'preset_library.dart';
 class PresetLibraryScreen extends StatefulWidget {
   const PresetLibraryScreen({super.key, required this.onBack,
     required this.onApplyPreset, required this.onAddControl,
-    required this.onOpenEditor});
+    required this.onOpenEditor, required this.onOpenCustom});
   final VoidCallback onBack;
   final Future<void> Function(ControllerPreset) onApplyPreset;
   final void Function(String) onAddControl;
   final VoidCallback onOpenEditor;
+  final VoidCallback onOpenCustom;
 
   @override
   State<PresetLibraryScreen> createState() => _PresetLibraryScreenState();
@@ -81,7 +82,10 @@ class _PresetLibraryScreenState extends State<PresetLibraryScreen> {
                 Expanded(child: family == 'Custom'
                   ? Center(child: Column(mainAxisSize: MainAxisSize.min,
                     children: [
-                      const Text('Custom presets will be available after saving is added.'),
+                      const Text('Manage saved layouts and categories.'),
+                      TextButton.icon(onPressed: widget.onOpenCustom,
+                        icon: const Icon(Icons.folder_open),
+                        label: const Text('Open Custom Presets')),
                       TextButton.icon(onPressed: widget.onOpenEditor,
                         icon: const Icon(Icons.edit),
                         label: const Text('Open Editor')),

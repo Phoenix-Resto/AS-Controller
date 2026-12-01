@@ -180,6 +180,37 @@ class ControllerServer:
                     control = payload.get('control')
                     if kind == 'heartbeat':
                         continue
+                    if kind == 'replace_mappings':
+                        # Atomic profile activation: reject *all* changes on
+                        # any conflict with another phone or within the profile.
+                        proposed = payload.get('mappings')
+                        if not isinstance(proposed, dict) or len(proposed) > 512:
+                            await self.send(client, 'error', message='Invalid profile mappings')
+                            continue
+                        if any(not isinstance(control_id, str) or
+                               not 1 <= len(control_id) <= 64 or
+                               not isinstance(key, str) or key not in KEYS
+                               for control_id, key in proposed.items()):
+                            await self.send(client, 'error', message='Unsupported profile key')
+                            continue
+                        if len(set(proposed.values())) != len(proposed):
+                            await self.send(client, 'error', message='Duplicate PC key in profile')
+                            continue
+                        conflicts = [key for key in proposed.values()
+                                     if key in self.owners and self.owners[key][0] is not client]
+                        if conflicts:
+                            await self.send(client, 'error', message=f'Profile rejected: {conflicts[0]} is reserved')
+                            continue
+                        for held in list(client.pressed):
+                            self.release(client, held)
+                        for old_key in list(client.mappings.values()):
+                            self.owners.pop(old_key, None)
+                        client.mappings = dict(proposed)
+                        for control_id, key in client.mappings.items():
+                            self.owners[key] = (client, control_id)
+                        await self.snapshot()
+                        await self.send(client, 'profile_applied')
+                        continue
                     if kind == 'assign':
                         key = str(payload.get('key', '')).upper()
                         if not isinstance(control, str) or not (1 <= len(control) <= 64):

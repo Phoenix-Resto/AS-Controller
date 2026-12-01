@@ -10,6 +10,9 @@ import 'preset_library.dart';
 import 'preset_library_screen.dart';
 import 'keyboard_picker.dart';
 import 'keyboard_catalog.dart';
+import 'in_app_keyboard.dart';
+import 'profile_store.dart';
+import 'custom_profiles_screen.dart';
 
 void main() => runApp(const AsGamepadApp());
 
@@ -50,9 +53,21 @@ class _ControllerPageState extends State<ControllerPage>
   bool workspaceOpen = false;
   bool menuOpen = false;
   bool libraryOpen = false;
+  bool customProfilesOpen = false;
   bool scanning = false;
   String connectedHostName = '';
   List<DiscoveredHost> discovered = [];
+  final Map<String, String> knownHosts = {};
+  final List<GamepadProfile> savedProfiles = [];
+  final List<String> customCategories = ['Custom'];
+  final Map<String, String> savedMappings = {};
+  Timer? saveTimer;
+  bool loadingState = true;
+  bool restoringProfile = false;
+  bool awaitingProfileApply = false;
+  Map<String, String>? pendingMappings;
+  List<CanvasControl>? pendingControls;
+  String? activePresetId;
   Timer? discoveryTimer;
   HostDiscoveryScan? activeDiscovery;
   String message = 'Not connected';
@@ -73,15 +88,210 @@ class _ControllerPageState extends State<ControllerPage>
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) { _scanHosts(); }
     });
+    _loadState();
     discoveryTimer = Timer.periodic(const Duration(seconds: 12), (_) {
-      if (mounted && !workspaceOpen && !connected && !connecting) { _scanHosts(); }
+      if (mounted && !workspaceOpen && !connecting) { _scanHosts(); }
     });
+  }
+
+  Future<void> _loadState() async {
+    final data = await ProfileStore.load();
+    if (!mounted) return;
+    setState(() {
+      controls..clear()..addAll(data.controls);
+      savedMappings..clear()..addAll(data.mappings);
+      savedProfiles..clear()..addAll(data.profiles);
+      knownHosts..clear()..addAll(data.knownHosts);
+      customCategories..clear()..addAll(data.categories);
+      if (customCategories.isEmpty) customCategories.add('Custom');
+      nextControlId = _nextId();
+      deviceName.text = data.phoneName;
+      loadingState = false;
+    });
+  }
+
+  int _nextId() {
+    var maxId = 0;
+    for (final c in controls) {
+      final match = RegExp(r'^custom_(\d+)$').firstMatch(c.id);
+      if (match != null) {
+        final number = int.parse(match.group(1)!);
+        if (number > maxId) maxId = number;
+      }
+    }
+    return maxId + 1;
+  }
+
+  void _scheduleSave() {
+    if (loadingState) return;
+    saveTimer?.cancel();
+    saveTimer = Timer(const Duration(milliseconds: 350), _persist);
+  }
+
+  Future<void> _persist() async {
+    await ProfileStore.save(GamepadData(
+      controls: controls, mappings: savedMappings,
+      profiles: savedProfiles, knownHosts: knownHosts,
+      categories: customCategories, phoneName: deviceName.text));
+  }
+
+  List<CanvasControl> _cloneControls(List<CanvasControl> source) =>
+      source.map((c) => controlFromJson(controlToJson(c))).toList();
+
+  void _refreshSavedMappings() {
+    savedMappings..clear()..addAll(mappings);
+    _scheduleSave();
+  }
+
+  void _activateMappings(Map<String, String> desired,
+      {List<CanvasControl>? replacement}) {
+    releaseAll();
+    if (!connected) {
+      if (replacement != null) {
+        setState(() {
+          controls..clear()..addAll(replacement);
+          nextControlId = _nextId();
+        });
+      }
+      savedMappings..clear()..addAll(desired);
+      _scheduleSave();
+      return;
+    }
+    awaitingProfileApply = true;
+    pendingMappings = Map.of(desired);
+    pendingControls = replacement;
+    send({'type': 'replace_mappings', 'mappings': desired});
+  }
+
+  void _createCategory(String name) {
+    if (customCategories.any((e) => e.toLowerCase() == name.toLowerCase())) {
+      setState(() => message = 'Category already exists');
+      return;
+    }
+    setState(() => customCategories.add(name));
+    _scheduleSave();
+  }
+
+  void _saveProfile(String category, String name) {
+    final match = savedProfiles.where((p) => p.category == category &&
+      p.name.toLowerCase() == name.toLowerCase()).firstOrNull;
+    if (match != null) {
+      // An existing user-owned preset can be updated explicitly.
+      showDialog<bool>(context: context, builder: (ctx) => AlertDialog(
+        title: const Text('Update existing preset?'),
+        content: Text('Replace the saved layout named $name?'), actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Update')),
+        ])).then((confirmed) {
+          if (confirmed != true || !mounted) return;
+          setState(() {
+            savedProfiles.remove(match);
+            savedProfiles.add(GamepadProfile(id: match.id, category: category,
+              name: name, controls: _cloneControls(controls),
+              mappings: Map.of(savedMappings)));
+          });
+          _scheduleSave();
+        });
+      return;
+    }
+    setState(() => savedProfiles.add(GamepadProfile(
+      id: DateTime.now().microsecondsSinceEpoch.toString(),
+      category: category, name: name, controls: _cloneControls(controls),
+      mappings: Map.of(savedMappings))));
+    _scheduleSave();
+  }
+
+  Future<void> _saveFromEditor() async {
+    final category = await showDialog<String>(context: context,
+      builder: (ctx) => SimpleDialog(title: const Text('Save to category'),
+        children: [for (final name in customCategories)
+          SimpleDialogOption(onPressed: () => Navigator.pop(ctx, name),
+            child: Text(name))]));
+    if (category == null || !mounted) return;
+    final name = await showInAppKeyboard(context, title: 'Preset name');
+    if (name != null && name.isNotEmpty) _saveProfile(category, name);
+  }
+
+  Future<void> _applyCustomProfile(GamepadProfile profile) async {
+    if (controls.isNotEmpty) {
+      final okay = await showDialog<bool>(context: context, builder: (ctx) =>
+        AlertDialog(title: const Text('Replace current layout?'),
+          content: Text('Apply ${profile.name}? Existing controls will be replaced.'),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+            FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Apply')),
+          ]));
+      if (okay != true || !mounted) return;
+    }
+    releaseAll();
+    setState(() {
+      activePresetId = profile.id;
+      selectedId = null;
+      customProfilesOpen = false;
+      libraryOpen = false;
+    });
+    _activateMappings(profile.mappings, replacement: _cloneControls(profile.controls));
+  }
+
+  void _renameProfile(GamepadProfile old, String name) {
+    setState(() {
+      savedProfiles.remove(old);
+      savedProfiles.add(GamepadProfile(id: old.id, category: old.category,
+        name: name, controls: old.controls, mappings: old.mappings));
+    });
+    _scheduleSave();
+  }
+
+  void _duplicateProfile(GamepadProfile old) {
+    setState(() => savedProfiles.add(GamepadProfile(
+      id: DateTime.now().microsecondsSinceEpoch.toString(),
+      category: old.category, name: '${old.name} COPY',
+      controls: _cloneControls(old.controls), mappings: Map.of(old.mappings))));
+    _scheduleSave();
+  }
+
+  Future<void> _deleteProfile(GamepadProfile profile) async {
+    final okay = await showDialog<bool>(context: context,
+      builder: (ctx) => AlertDialog(title: const Text('Delete preset?'),
+        content: Text(profile.name), actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Delete')),
+        ]));
+    if (okay != true || !mounted) return;
+    setState(() => savedProfiles.remove(profile));
+    _scheduleSave();
+  }
+
+  void _exportProfile(GamepadProfile profile) {
+    Clipboard.setData(ClipboardData(text: ProfileStore.exportProfile(profile)));
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text('Profile JSON copied to clipboard')));
+  }
+
+  Future<void> _importProfile() async {
+    final data = await Clipboard.getData('text/plain');
+    if (!mounted) return;
+    try {
+      final source = ProfileStore.importProfile(data?.text ?? '');
+      final copy = GamepadProfile(id: DateTime.now().microsecondsSinceEpoch.toString(),
+        category: source.category, name: source.name,
+        controls: _cloneControls(source.controls), mappings: Map.of(source.mappings));
+      setState(() {
+        if (!customCategories.contains(copy.category)) customCategories.add(copy.category);
+        savedProfiles.add(copy);
+      });
+      _scheduleSave();
+    } catch (error) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Profile import failed: $error')));
+    }
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state != AppLifecycleState.resumed) {
       releaseAll();
+      unawaited(_persist());
     }
     if (mounted) { setState(() {}); }
   }
@@ -123,45 +333,88 @@ class _ControllerPageState extends State<ControllerPage>
 
   void openHome() {
     releaseAll();
-    setState(() { workspaceOpen = false; menuOpen = false; libraryOpen = false; editMode = false; mappingMode = false; });
+    setState(() { workspaceOpen = false; menuOpen = false; libraryOpen = false; customProfilesOpen = false; editMode = false; mappingMode = false; });
     _scanHosts();
   }
 
-  Future<void> showConnectDialog({DiscoveredHost? host}) async {
-    final target = TextEditingController(text: host?.ip ?? ip.text);
-    final enteredPin = TextEditingController();
-    final name = TextEditingController(text: deviceName.text);
-    final submitted = await showDialog<bool>(context: context, builder: (ctx) =>
+  Future<void> showConnectDialog({DiscoveredHost? host, String? savedIp}) async {
+    final hostIp = host?.ip ?? savedIp;
+    String targetIp = hostIp ?? ip.text;
+    String enteredPin = '';
+    String name = deviceName.text;
+    final submitted = await showDialog<bool>(context: context,
+      builder: (ctx) => StatefulBuilder(builder: (ctx, setDialogState) =>
       AlertDialog(
-        title: Text(host == null ? 'Manual connection' : 'Connect to ${host.name}'),
-        content: SingleChildScrollView(child: Column(mainAxisSize: MainAxisSize.min, children: [
-          TextField(controller: target, readOnly: host != null,
-            decoration: const InputDecoration(labelText: 'Windows PC IP address')),
-          TextField(controller: enteredPin, keyboardType: TextInputType.number,
-            decoration: const InputDecoration(labelText: 'Pairing PIN')),
-          TextField(controller: name,
-            decoration: const InputDecoration(labelText: 'Phone name')),
-        ])),
+        title: Text(host?.name ?? knownHosts[savedIp] ?? 'Manual connection'),
+        content: SizedBox(width: MediaQuery.sizeOf(ctx).width * .45,
+          child: SingleChildScrollView(child: Column(
+            mainAxisSize: MainAxisSize.min, children: [
+              if (hostIp == null) ListTile(
+                title: const Text('Windows PC IP address'),
+                subtitle: Text(targetIp.isEmpty ? 'Tap to enter IP' : targetIp),
+                trailing: const Icon(Icons.edit),
+                onTap: () async {
+                  // IP punctuation requires a dedicated simple address selector.
+                  final result = await _ipAddressDialog(ctx, targetIp);
+                  if (result != null) setDialogState(() => targetIp = result);
+                },
+              ),
+              ListTile(title: const Text('PIN'),
+                subtitle: Text(enteredPin.isEmpty ? 'Tap to enter PIN' : List.filled(enteredPin.length, '●').join()),
+                trailing: const Icon(Icons.dialpad),
+                onTap: () async {
+                  final result = await showInAppKeyboard(ctx,
+                    title: 'Pairing PIN', numeric: true, maxLength: 6);
+                  if (result != null) setDialogState(() => enteredPin = result);
+                }),
+              ListTile(title: const Text('Display name'), subtitle: Text(name),
+                trailing: const Icon(Icons.keyboard),
+                onTap: () async {
+                  final result = await showInAppKeyboard(ctx,
+                    title: 'Display name', initialValue: name, maxLength: 32);
+                  if (result != null) setDialogState(() => name = result);
+                }),
+            ],
+          ))),
         actions: [
-          if (workspaceOpen) TextButton(onPressed: () {
-            Navigator.pop(ctx, false);
-            openHome();
-          }, child: const Text('Home')),
           TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
-          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Connect')),
+          FilledButton(onPressed: targetIp.trim().isEmpty || enteredPin.length != 6
+              ? null : () => Navigator.pop(ctx, true), child: const Text('Connect')),
         ],
-      ),
-    );
+      )));
     if (submitted == true && mounted) {
-      ip.text = target.text.trim();
-      pin.text = enteredPin.text.trim();
-      deviceName.text = name.text.trim();
-      connectedHostName = host?.name ?? ip.text;
+      ip.text = targetIp.trim();
+      pin.text = enteredPin;
+      deviceName.text = name.trim().isEmpty ? 'Phone' : name.trim();
+      connectedHostName = host?.name ?? knownHosts[targetIp] ?? targetIp;
       await connect();
     }
-    target.dispose();
-    enteredPin.dispose();
-    name.dispose();
+  }
+
+  Future<String?> _ipAddressDialog(BuildContext parent, String initial) async {
+    var current = initial;
+    // IP uses a small numeric keypad with a dot, never the Android IME.
+    return showDialog<String>(context: parent,
+      builder: (ctx) => StatefulBuilder(builder: (ctx, refresh) => AlertDialog(
+        title: const Text('Windows host address'),
+        content: SizedBox(width: MediaQuery.sizeOf(ctx).width * .4,
+          child: Column(mainAxisSize: MainAxisSize.min, children: [
+            Text(current.isEmpty ? '0.0.0.0' : current),
+            for (final row in [['1','2','3'],['4','5','6'],['7','8','9'],['.','0','⌫']])
+              Row(children: [for (final key in row) Expanded(child: Padding(
+                padding: const EdgeInsets.all(2), child: OutlinedButton(
+                  onPressed: () => refresh(() {
+                    if (key == '⌫') {
+                      if (current.isNotEmpty) current = current.substring(0, current.length - 1);
+                    } else if (current.length < 15) { current += key; }
+                  }), child: Text(key))))]),
+          ])), actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+          FilledButton(onPressed: InternetAddress.tryParse(current)?.type ==
+              InternetAddressType.IPv4 ? () => Navigator.pop(ctx, current) : null,
+            child: const Text('Enter')),
+        ],
+      )));
   }
 
   void send(Map<String, Object?> payload) {
@@ -204,16 +457,44 @@ class _ControllerPageState extends State<ControllerPage>
                 menuOpen = false;
                 message = 'Connected';
                 availableKeys = List<String>.from(event['keys'] as List);
+                knownHosts[ip.text] = connectedHostName;
               });
               _startHeartbeat();
+              _scheduleSave();
+              _activateMappings(savedMappings);
               _enterControllerDisplay();
             case 'state':
               setState(() {
                 mappings = Map<String, String>.from(event['mappings'] as Map);
                 assignments = List<dynamic>.from(event['assignments'] as List);
               });
+              if (!awaitingProfileApply) _refreshSavedMappings();
+            case 'profile_applied':
+              awaitingProfileApply = false;
+              if (pendingMappings != null) {
+                savedMappings..clear()..addAll(pendingMappings!);
+                pendingMappings = null;
+              }
+              if (pendingControls != null) {
+                setState(() {
+                  controls..clear()..addAll(pendingControls!);
+                  nextControlId = _nextId();
+                });
+                pendingControls = null;
+              }
+              _scheduleSave();
             case 'error':
+              final profileError = awaitingProfileApply;
+              if (profileError) {
+                awaitingProfileApply = false;
+                pendingMappings = null;
+                pendingControls = null;
+              }
               setState(() => message = event['message']?.toString() ?? 'Host error');
+              if (profileError) {
+                ScaffoldMessenger.of(context).showSnackBar(
+                  SnackBar(content: Text(message)));
+              }
           }
         } catch (_) {
           if (mounted) { setState(() => message = 'Unexpected host message'); }
@@ -242,6 +523,9 @@ class _ControllerPageState extends State<ControllerPage>
     heartbeatTimer?.cancel();
     heartbeatTimer = null;
     held.clear();
+    awaitingProfileApply = false;
+    pendingMappings = null;
+    pendingControls = null;
     if (!mounted) { return; }
     setState(() {
       connected = false;
@@ -269,6 +553,7 @@ class _ControllerPageState extends State<ControllerPage>
         assignments = [];
         selectedId = null;
         mappingMode = false;
+        awaitingProfileApply = false;
       });
     }
   }
@@ -353,10 +638,10 @@ class _ControllerPageState extends State<ControllerPage>
 
   void _openLibrary() {
     releaseAll();
-    setState(() { menuOpen = false; libraryOpen = true; });
+    setState(() { menuOpen = false; libraryOpen = true; customProfilesOpen = false; });
   }
 
-  void _closeLibrary() => setState(() => libraryOpen = false);
+  void _closeLibrary() => setState(() { libraryOpen = false; customProfilesOpen = false; });
 
   void _addControl(ControlKind kind, String label, {double? x, double? y}) {
     final id = 'custom_${nextControlId++}';
@@ -374,6 +659,7 @@ class _ControllerPageState extends State<ControllerPage>
       controls.add(control);
       selectedId = id;
     });
+    _scheduleSave();
   }
 
   Future<void> showAddControls({String? category}) async {
@@ -417,23 +703,12 @@ class _ControllerPageState extends State<ControllerPage>
 
   Future<void> renameSelected() async {
     final selected = controls.where((c) => c.id == selectedId).firstOrNull;
-    if (selected == null) { return; }
-    var newLabel = selected.label;
-    final label = await showDialog<String>(context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Control label'),
-        content: TextFormField(initialValue: selected.label, autofocus: true,
-          maxLength: 18, onChanged: (value) => newLabel = value,
-          decoration: const InputDecoration(labelText: 'Visible label')),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx),
-            child: const Text('Cancel')),
-          FilledButton(onPressed: () => Navigator.pop(ctx, newLabel.trim()),
-            child: const Text('Save')),
-        ],
-      ));
-    if (!mounted || label == null || label.isEmpty) { return; }
+    if (selected == null) return;
+    final label = await showInAppKeyboard(context, title: 'Control label',
+      initialValue: selected.label, maxLength: 18);
+    if (!mounted || label == null || label.isEmpty) return;
     setState(() => selected.label = label);
+    _scheduleSave();
   }
 
   void duplicateSelected() {
@@ -448,12 +723,14 @@ class _ControllerPageState extends State<ControllerPage>
     )..clampToCanvas();
     // Mappings are deliberately NOT copied: every active PC key has one owner.
     setState(() { controls.add(copy); selectedId = copy.id; });
+    _scheduleSave();
   }
 
   void rotateSelected() {
     final selected = controls.where((c) => c.id == selectedId).firstOrNull;
     if (selected == null) { return; }
     setState(() => selected.rotation += 0.2617993877991494); // 15 degrees
+    _scheduleSave();
   }
 
   void deleteSelected() {
@@ -462,6 +739,7 @@ class _ControllerPageState extends State<ControllerPage>
     releaseAll();
     // Unassign first, allowing the host to free globally reserved keys.
     for (final id in selected.inputIds) {
+      savedMappings.remove(id);
       if (mappings.containsKey(id)) {
         send({'type': 'assign', 'control': id, 'key': ''});
       }
@@ -470,6 +748,7 @@ class _ControllerPageState extends State<ControllerPage>
       controls.remove(selected);
       selectedId = null;
     });
+    _scheduleSave();
   }
 
   Future<void> mapSelected() async {
@@ -519,58 +798,73 @@ class _ControllerPageState extends State<ControllerPage>
   Widget build(BuildContext context) => Scaffold(
     backgroundColor: const Color(0xFF101B2A),
     body: workspaceOpen
-        ? (libraryOpen ? _libraryScreen() : _controllerScreen())
+        ? (libraryOpen ? (customProfilesOpen ? _customScreen() : _libraryScreen()) : _controllerScreen())
         : _homeScreen(),
   );
 
-  Widget _homeScreen() => SafeArea(child: LayoutBuilder(
-    builder: (context, constraints) => Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 8),
+  Widget _homeScreen() => SafeArea(child: Row(children: [
+    Expanded(flex: 4, child: Padding(
+      padding: const EdgeInsets.all(12),
+      child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
+        Text('AS Gamepad', style: Theme.of(context).textTheme.headlineMedium,
+          textAlign: TextAlign.center),
+        const SizedBox(height: 12),
+        Expanded(child: Center(child: AspectRatio(aspectRatio: 1,
+          child: FilledButton(onPressed: openWorkspace,
+            style: FilledButton.styleFrom(shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(20))),
+            child: Column(mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                const Icon(Icons.sports_esports, size: 42),
+                Text('Gamepad', style: Theme.of(context).textTheme.titleLarge),
+              ]),
+          ),
+        ))),
+      ]),
+    )),
+    const VerticalDivider(width: 1),
+    Expanded(flex: 6, child: Padding(padding: const EdgeInsets.all(10),
       child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-        Text('AS Gamepad', textAlign: TextAlign.center,
-          style: Theme.of(context).textTheme.headlineMedium?.copyWith(
-            fontWeight: FontWeight.bold)),
-        const SizedBox(height: 8),
-        Center(child: FilledButton.icon(
-          onPressed: openWorkspace,
-          icon: const Icon(Icons.sports_esports),
-          label: const Text('Gamepad'),
-        )),
-        const SizedBox(height: 8),
         Row(children: [
-          const Expanded(child: Text('Available Devices',
-            style: TextStyle(fontWeight: FontWeight.w700))),
-          if (scanning) const Padding(padding: EdgeInsets.only(right: 8),
-            child: SizedBox.square(dimension: 16,
-              child: CircularProgressIndicator(strokeWidth: 2))),
+          Expanded(child: Text('Devices', style: Theme.of(context).textTheme.titleLarge)),
           IconButton(onPressed: scanning ? null : _scanHosts,
-            tooltip: 'Scan again', icon: const Icon(Icons.refresh)),
-          OutlinedButton.icon(onPressed: () => showConnectDialog(),
+            icon: const Icon(Icons.refresh), tooltip: 'Scan again'),
+          TextButton.icon(onPressed: () => showConnectDialog(),
             icon: const Icon(Icons.add_link), label: const Text('Manual')),
         ]),
-        Expanded(child: discovered.isEmpty
-          ? Center(child: Text(scanning ? 'Scanning local network…'
-              : 'No Windows hosts found. Use Manual to connect.',
-              textAlign: TextAlign.center))
-          : ListView.builder(
-              itemCount: discovered.length,
-              itemBuilder: (context, index) {
-                final host = discovered[index];
-                return Card(child: ListTile(
-                  leading: const Icon(Icons.computer),
-                  title: Text(host.name),
-                  subtitle: Text(host.ip),
-                  trailing: const Icon(Icons.chevron_right),
-                  onTap: () => showConnectDialog(host: host),
-                ));
-              },
-            )),
-        if (message != 'Not connected' && message != 'Connected')
-          Text(message, textAlign: TextAlign.center,
-            maxLines: 2, overflow: TextOverflow.ellipsis),
+        if (connected || knownHosts.isNotEmpty) ...[
+          Text('Paired devices', style: Theme.of(context).textTheme.titleSmall),
+          Flexible(child: ListView(shrinkWrap: true, children: [
+            for (final entry in knownHosts.entries)
+              ListTile(dense: true, leading: Icon(entry.key == ip.text && connected
+                ? Icons.bluetooth_connected : Icons.computer),
+                title: Text(entry.value),
+                subtitle: Text(entry.key == ip.text && connected ? 'Connected' :
+                  discovered.any((h) => h.ip == entry.key) ? 'Available' : 'Saved device'),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: () => showConnectDialog(savedIp: entry.key)),
+          ])),
+        ],
+        Row(children: [
+          Expanded(child: Text(scanning ? 'Searching for devices…' :
+            'Available devices', style: Theme.of(context).textTheme.titleSmall)),
+          if (scanning) const SizedBox.square(dimension: 16,
+            child: CircularProgressIndicator(strokeWidth: 2)),
+        ]),
+        Expanded(child: ListView(children: [
+          for (final host in discovered.where((h) => !knownHosts.containsKey(h.ip)))
+            ListTile(dense: true, leading: const Icon(Icons.computer),
+              title: Text(host.name), subtitle: const Text('Online · Tap to pair'),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: () => showConnectDialog(host: host)),
+          if (discovered.isEmpty && !scanning)
+            const Center(child: Text('No hosts found. Scan or connect manually.')),
+        ])),
+        if (message != 'Connected' && message != 'Not connected')
+          Text(message, maxLines: 2, overflow: TextOverflow.ellipsis),
       ]),
-    ),
-  ));
+    )),
+  ]));
 
   Widget _canvas() => ControllerCanvas(
     controls: controls,
@@ -584,7 +878,7 @@ class _ControllerPageState extends State<ControllerPage>
     held: held,
     selectedId: selectedId,
     onSelect: (id) => setState(() => selectedId = id),
-    onGeometryChanged: () => setState(() {}),
+    onGeometryChanged: () { setState(() {}); _scheduleSave(); },
     onDown: press,
     onUp: release,
   );
@@ -651,6 +945,7 @@ class _ControllerPageState extends State<ControllerPage>
             _editorAction(Icons.delete_outline, 'Delete',
               selectedId != null ? deleteSelected : null),
             const Divider(),
+            _editorAction(Icons.save_outlined, 'Save Preset', _saveFromEditor),
             _editorAction(Icons.check, 'Done editing', _enterPlay),
           ],
         ),
@@ -765,22 +1060,15 @@ class _ControllerPageState extends State<ControllerPage>
       if (replace != true || !mounted) { return; }
     }
     releaseAll();
-    final oldInputs = controls.expand((control) => control.inputIds).toSet();
-    for (final id in oldInputs) {
-      if (mappings.containsKey(id)) {
-        send({'type': 'assign', 'control': id, 'key': ''});
-      }
-    }
-    // New independent control identities ensure no stale assignment survives.
     final replacement = preset.instantiate(() => 'custom_${nextControlId++}');
     setState(() {
-      controls..clear()..addAll(replacement);
       selectedId = null;
       libraryOpen = false;
       editMode = false;
       mappingMode = false;
       menuOpen = false;
     });
+    _activateMappings({}, replacement: replacement);
   }
 
   void _addLibraryControl(String item) {
@@ -805,6 +1093,20 @@ class _ControllerPageState extends State<ControllerPage>
     onApplyPreset: _applyPreset,
     onAddControl: _addLibraryControl,
     onOpenEditor: _enterEditor,
+    onOpenCustom: () => setState(() => customProfilesOpen = true),
+  );
+
+  Widget _customScreen() => CustomProfilesScreen(
+    profiles: savedProfiles, categories: customCategories,
+    onBack: () => setState(() => customProfilesOpen = false),
+    onSave: _saveProfile,
+    onApply: _applyCustomProfile,
+    onRename: _renameProfile,
+    onDuplicate: _duplicateProfile,
+    onDelete: _deleteProfile,
+    onCreateCategory: _createCategory,
+    onExport: _exportProfile,
+    onImport: _importProfile,
   );
 
   Widget _menuButton(String title, IconData icon, VoidCallback? action) =>
@@ -818,6 +1120,8 @@ class _ControllerPageState extends State<ControllerPage>
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    saveTimer?.cancel();
+    unawaited(_persist());
     discoveryTimer?.cancel();
     activeDiscovery?.cancel();
     heartbeatTimer?.cancel();

@@ -8,7 +8,7 @@ void main() {
     await tester.pumpWidget(const AsGamepadApp());
     expect(find.text('AS Gamepad'), findsOneWidget);
     expect(find.text('Gamepad'), findsOneWidget);
-    expect(find.text('Available Devices'), findsOneWidget);
+    expect(find.text('Available devices'), findsOneWidget);
     await tester.pumpWidget(const SizedBox.shrink());
   });
 

@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'keyboard_catalog.dart';
+import 'in_app_keyboard.dart';
 
 /// One canonical key is reserved by only one control on the entire host.
 /// The UI filters occupied keys; the host rechecks each assignment atomically.
@@ -49,11 +50,19 @@ class _KeyboardPickerState extends State<KeyboardPicker> {
             IconButton(icon: const Icon(Icons.close), tooltip: 'Close',
               onPressed: () => Navigator.pop(context)),
           ]),
-          TextField(autofocus: false,
-            decoration: const InputDecoration(
-              prefixIcon: Icon(Icons.search), labelText: 'Search keyboard keys',
-              isDense: true),
-            onChanged: (value) => setState(() => query = value)),
+          ListTile(
+            dense: true,
+            leading: const Icon(Icons.search),
+            title: Text(query.isEmpty ? 'Search keys using in-app keyboard' : query),
+            trailing: query.isEmpty ? const Icon(Icons.keyboard) : IconButton(
+              onPressed: () => setState(() => query = ''),
+              icon: const Icon(Icons.clear)),
+            onTap: () async {
+              final result = await showInAppKeyboard(context,
+                title: 'Search keyboard keys', initialValue: query, includeDigits: true);
+              if (result != null && mounted) setState(() => query = result);
+            },
+          ),
           if (query.trim().isEmpty) SizedBox(
             height: MediaQuery.sizeOf(context).height * .11,
             child: ListView(scrollDirection: Axis.horizontal,
