@@ -6,6 +6,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'controller_canvas.dart';
 import 'host_discovery.dart';
+import 'preset_library.dart';
+import 'preset_library_screen.dart';
 
 void main() => runApp(const AsGamepadApp());
 
@@ -48,6 +50,7 @@ class _ControllerPageState extends State<ControllerPage>
   String connectedHostName = '';
   List<DiscoveredHost> discovered = [];
   Timer? discoveryTimer;
+  HostDiscoveryScan? activeDiscovery;
   String message = 'Not connected';
   Map<String, String> mappings = {};
   List<dynamic> assignments = [];
@@ -63,16 +66,16 @@ class _ControllerPageState extends State<ControllerPage>
     WidgetsBinding.instance.addObserver(this);
     _enterControllerDisplay();
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) _scanHosts();
+      if (mounted) { _scanHosts(); }
     });
     discoveryTimer = Timer.periodic(const Duration(seconds: 12), (_) {
-      if (mounted && !workspaceOpen && !connected && !connecting) _scanHosts();
+      if (mounted && !workspaceOpen && !connected && !connecting) { _scanHosts(); }
     });
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state != AppLifecycleState.resumed) releaseAll();
+    if (state != AppLifecycleState.resumed) { releaseAll(); }
   }
 
   Future<void> _enterControllerDisplay() async {
@@ -82,20 +85,19 @@ class _ControllerPageState extends State<ControllerPage>
     await SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
   }
 
-  Future<void> _leaveControllerDisplay() async {
-    // Landscape orientation is intentionally maintained on every AS Gamepad page.
-  }
-
   Future<void> _scanHosts() async {
-    if (scanning) return;
+    if (scanning || !mounted) { return; }
     setState(() => scanning = true);
+    final scan = HostDiscoveryScan();
+    activeDiscovery = scan;
     try {
-      final found = await discoverHosts();
-      if (mounted) setState(() => discovered = found);
+      final found = await scan.run();
+      if (mounted) { setState(() => discovered = found); }
     } catch (error) {
-      if (mounted) setState(() => message = 'Discovery unavailable: $error');
+      if (mounted) { setState(() => message = 'Discovery unavailable: $error'); }
     } finally {
-      if (mounted) setState(() => scanning = false);
+      if (identical(activeDiscovery, scan)) { activeDiscovery = null; }
+      if (mounted) { setState(() => scanning = false); }
     }
   }
 
@@ -165,7 +167,7 @@ class _ControllerPageState extends State<ControllerPage>
   }
 
   Future<void> connect() async {
-    if (connecting) return;
+    if (connecting) { return; }
     if (ip.text.trim().isEmpty || pin.text.trim().isEmpty) {
       setState(() => message = 'Enter the PC IPv4 address and pairing PIN');
       return;
@@ -181,7 +183,7 @@ class _ControllerPageState extends State<ControllerPage>
       subscription = candidate.listen((data) {
         try {
           final event = jsonDecode(data as String) as Map<String, dynamic>;
-          if (!mounted) return;
+          if (!mounted) { return; }
           switch (event['type']) {
             case 'welcome':
               setState(() {
@@ -202,7 +204,7 @@ class _ControllerPageState extends State<ControllerPage>
               setState(() => message = event['message']?.toString() ?? 'Host error');
           }
         } catch (_) {
-          if (mounted) setState(() => message = 'Unexpected host message');
+          if (mounted) { setState(() => message = 'Unexpected host message'); }
         }
       }, onError: (Object error) => markDisconnected('$error'),
           onDone: () => markDisconnected('Connection closed'));
@@ -210,15 +212,15 @@ class _ControllerPageState extends State<ControllerPage>
         'name': deviceName.text.trim()});
     } catch (error) {
       await candidate?.close();
-      if (mounted) setState(() => message = 'Could not connect: $error');
+      if (mounted) { setState(() => message = 'Could not connect: $error'); }
     } finally {
-      if (mounted) setState(() => connecting = false);
+      if (mounted) { setState(() => connecting = false); }
     }
   }
 
   void markDisconnected(String reason) {
     held.clear();
-    if (!mounted) return;
+    if (!mounted) { return; }
     setState(() {
       connected = false;
       socket = null;
@@ -247,14 +249,14 @@ class _ControllerPageState extends State<ControllerPage>
 
   void press(String control) {
     if (!connected || editMode || !mappings.containsKey(control) ||
-        !held.add(control)) return;
+        !held.add(control)) { return; }
     setState(() {});
     send({'type': 'down', 'control': control});
   }
 
   void release(String control) {
-    if (!held.remove(control)) return;
-    if (mounted) setState(() {});
+    if (!held.remove(control)) { return; }
+    if (mounted) { setState(() {}); }
     send({'type': 'up', 'control': control});
   }
 
@@ -329,7 +331,7 @@ class _ControllerPageState extends State<ControllerPage>
         ]),
       )),
     );
-    if (!mounted || choice == null) return;
+    if (!mounted || choice == null) { return; }
     switch (choice) {
       case 'joystick': _addControl(ControlKind.joystick, 'Stick');
       case 'dpad': _addControl(ControlKind.dpad, 'D-pad');
@@ -344,7 +346,7 @@ class _ControllerPageState extends State<ControllerPage>
 
   Future<void> renameSelected() async {
     final selected = controls.where((c) => c.id == selectedId).firstOrNull;
-    if (selected == null) return;
+    if (selected == null) { return; }
     var newLabel = selected.label;
     final label = await showDialog<String>(context: context,
       builder: (ctx) => AlertDialog(
@@ -359,13 +361,13 @@ class _ControllerPageState extends State<ControllerPage>
             child: const Text('Save')),
         ],
       ));
-    if (!mounted || label == null || label.isEmpty) return;
+    if (!mounted || label == null || label.isEmpty) { return; }
     setState(() => selected.label = label);
   }
 
   void duplicateSelected() {
     final selected = controls.where((c) => c.id == selectedId).firstOrNull;
-    if (selected == null) return;
+    if (selected == null) { return; }
     final copy = CanvasControl(
       id: 'custom_${nextControlId++}', label: selected.label,
       kind: selected.kind,
@@ -379,13 +381,13 @@ class _ControllerPageState extends State<ControllerPage>
 
   void rotateSelected() {
     final selected = controls.where((c) => c.id == selectedId).firstOrNull;
-    if (selected == null) return;
+    if (selected == null) { return; }
     setState(() => selected.rotation += 0.2617993877991494); // 15 degrees
   }
 
   void deleteSelected() {
     final selected = controls.where((c) => c.id == selectedId).firstOrNull;
-    if (selected == null) return;
+    if (selected == null) { return; }
     releaseAll();
     // Unassign first, allowing the host to free globally reserved keys.
     for (final id in selected.inputIds) {
@@ -401,7 +403,7 @@ class _ControllerPageState extends State<ControllerPage>
 
   Future<void> mapSelected() async {
     final selected = controls.where((c) => c.id == selectedId).firstOrNull;
-    if (selected == null) return;
+    if (selected == null) { return; }
     if (selected.kind == ControlKind.button) {
       await editMapping(selected.id, label: selected.label);
       return;
@@ -425,7 +427,7 @@ class _ControllerPageState extends State<ControllerPage>
   }
 
   Future<void> editMapping(String control, {String? label}) async {
-    if (!connected) return;
+    if (!connected) { return; }
     final current = mappings[control];
     final selected = await showModalBottomSheet<String>(
       context: context,
@@ -459,7 +461,7 @@ class _ControllerPageState extends State<ControllerPage>
         ),
       )),
     );
-    if (selected == null) return;
+    if (selected == null) { return; }
     release(control);
     send({'type': 'assign', 'control': control, 'key': selected});
   }
@@ -692,21 +694,69 @@ class _ControllerPageState extends State<ControllerPage>
         ],
       ),
     );
-    if (!mounted) return;
-    if (action == 'home') openHome();
-    if (action == 'disconnect') await disconnect();
+    if (!mounted) { return; }
+    if (action == 'home') { openHome(); }
+    if (action == 'disconnect') { await disconnect(); }
   }
 
-  Widget _libraryScreen() => SafeArea(child: Column(children: [
-    Row(children: [
-      IconButton(tooltip: 'Back to Gamepad',
-        onPressed: _closeLibrary, icon: const Icon(Icons.arrow_back)),
-      Expanded(child: Text('Library',
-        style: Theme.of(context).textTheme.headlineSmall)),
-    ]),
-    const Expanded(child: Center(child: Text(
-      'Preset and control browsing will be added in Phase 2D.'))),
-  ]));
+  Future<void> _applyPreset(ControllerPreset preset) async {
+    if (controls.isNotEmpty) {
+      final replace = await showDialog<bool>(context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('Replace current layout?'),
+          content: Text('Applying ${preset.name} replaces all controls in the '
+              'current workspace. Unsaved layout changes will be lost. '
+              'Existing keyboard assignments on this phone will be released.'),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('Cancel')),
+            FilledButton(onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('Replace layout')),
+          ],
+        ));
+      if (replace != true || !mounted) { return; }
+    }
+    releaseAll();
+    final oldInputs = controls.expand((control) => control.inputIds).toSet();
+    for (final id in oldInputs) {
+      if (mappings.containsKey(id)) {
+        send({'type': 'assign', 'control': id, 'key': ''});
+      }
+    }
+    // New independent control identities ensure no stale assignment survives.
+    final replacement = preset.instantiate(() => 'custom_${nextControlId++}');
+    setState(() {
+      controls..clear()..addAll(replacement);
+      selectedId = null;
+      libraryOpen = false;
+      editMode = false;
+      menuOpen = false;
+    });
+  }
+
+  void _addLibraryControl(String item) {
+    switch (item) {
+      case 'Digital joystick':
+        _addControl(ControlKind.joystick, 'Joystick');
+      case 'D-pad':
+        _addControl(ControlKind.dpad, 'D-pad');
+      case 'A / B / X / Y cluster':
+        _addControl(ControlKind.button, 'Y', x: .60, y: .17);
+        _addControl(ControlKind.button, 'X', x: .48, y: .37);
+        _addControl(ControlKind.button, 'B', x: .72, y: .37);
+        _addControl(ControlKind.button, 'A', x: .60, y: .57);
+      default:
+        _addControl(ControlKind.button, 'Button');
+    }
+    _enterEditor();
+  }
+
+  Widget _libraryScreen() => PresetLibraryScreen(
+    onBack: _closeLibrary,
+    onApplyPreset: _applyPreset,
+    onAddControl: _addLibraryControl,
+    onOpenEditor: _enterEditor,
+  );
 
   Widget _menuButton(String title, IconData icon, VoidCallback? action) =>
     FilledButton.tonalIcon(
@@ -720,6 +770,7 @@ class _ControllerPageState extends State<ControllerPage>
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     discoveryTimer?.cancel();
+    activeDiscovery?.cancel();
     releaseAll();
     subscription?.cancel();
     socket?.close();
