@@ -8,13 +8,13 @@ void main() {
       builder: (context) => ElevatedButton(
         onPressed: () => showInAppKeyboard(context,
           title: 'PIN', numeric: true, maxLength: 6),
-        child: const Text('Open'))))));
-    await tester.tap(find.text('Open'));
+        child: const Icon(Icons.keyboard))))));
+    await tester.tap(find.byIcon(Icons.keyboard));
     await tester.pumpAndSettle();
     expect(find.byType(TextField), findsNothing);
-    expect(find.text('PIN'), findsOneWidget);
-    await tester.tap(find.text('1'));
+    expect(find.byType(InAppKeyboardPanel), findsOneWidget);
+    await tester.tap(find.byKey(const Key('keyboard-1')));
     await tester.pump();
-    expect(find.text('1'), findsWidgets);
+    expect(find.byKey(const Key('keyboard-1')), findsWidgets);
   });
 }

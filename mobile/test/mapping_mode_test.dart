@@ -34,7 +34,7 @@ void main() {
         onDown: (_) => downs++, onUp: (_) => ups++,
       ),
     )));
-    await tester.tap(find.text('×'));
+    await tester.tap(find.byKey(const ValueKey('cross')));
     await tester.pump();
     expect(selected, 'cross');
     expect(downs, 0);

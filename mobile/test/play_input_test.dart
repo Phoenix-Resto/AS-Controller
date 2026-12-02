@@ -54,7 +54,7 @@ void main() {
         );
       },
     ))));
-    final finger = await tester.startGesture(tester.getCenter(find.text('×')));
+    final finger = await tester.startGesture(tester.getCenter(find.byKey(const ValueKey('cross'))));
     await tester.pump(const Duration(seconds: 3));
     expect(events, ['down:cross']);
     rebuild(() => enabled = false);
@@ -81,9 +81,9 @@ void main() {
       onDown: (key) => events.add('down:$key'),
       onUp: (key) => events.add('up:$key'),
     ))));
-    final first = await tester.startGesture(tester.getCenter(find.text('A')),
+    final first = await tester.startGesture(tester.getCenter(find.byKey(const ValueKey('first'))),
       pointer: 10);
-    final second = await tester.startGesture(tester.getCenter(find.text('B')),
+    final second = await tester.startGesture(tester.getCenter(find.byKey(const ValueKey('second'))),
       pointer: 11);
     expect(events, containsAll(['down:first', 'down:second']));
     await first.up();

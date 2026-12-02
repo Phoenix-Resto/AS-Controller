@@ -4,11 +4,12 @@ import 'package:as_controller/main.dart';
 import 'package:as_controller/controller_canvas.dart';
 
 void main() {
-  testWidgets('pairing screen displays connection fields', (tester) async {
+  testWidgets('home gamepad entry opens the controller workspace', (tester) async {
     await tester.pumpWidget(const AsGamepadApp());
-    expect(find.text('AS Gamepad'), findsOneWidget);
-    expect(find.text('Gamepad'), findsOneWidget);
-    expect(find.text('Available devices'), findsOneWidget);
+    await tester.pump();
+    await tester.tap(find.byKey(const Key('gamepad-entry')));
+    await tester.pump();
+    expect(find.byType(ControllerCanvas), findsOneWidget);
     await tester.pumpWidget(const SizedBox.shrink());
   });
 

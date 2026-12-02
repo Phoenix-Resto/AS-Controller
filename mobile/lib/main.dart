@@ -13,6 +13,8 @@ import 'keyboard_catalog.dart';
 import 'in_app_keyboard.dart';
 import 'profile_store.dart';
 import 'custom_profiles_screen.dart';
+import 'home_screen.dart';
+import 'device_pairing_dialog.dart';
 
 void main() => runApp(const AsGamepadApp());
 
@@ -47,6 +49,7 @@ class _ControllerPageState extends State<ControllerPage>
   StreamSubscription<dynamic>? subscription;
   Timer? heartbeatTimer;
   bool connected = false;
+  bool reconnectOnResume = false;
   bool connecting = false;
   bool editMode = false;
   bool mappingMode = false;
@@ -292,6 +295,15 @@ class _ControllerPageState extends State<ControllerPage>
     if (state != AppLifecycleState.resumed) {
       releaseAll();
       unawaited(_persist());
+    } else {
+      if (connected) {
+        send({'type': 'heartbeat'});
+      } else if (reconnectOnResume && !connecting && socket == null &&
+          ip.text.trim().isNotEmpty && pin.text.trim().isNotEmpty) {
+        // Best-effort recovery when Android suspended the socket. A fully
+        // terminated process cannot retain an active WebSocket connection.
+        unawaited(connect());
+      }
     }
     if (mounted) { setState(() {}); }
   }
@@ -338,83 +350,18 @@ class _ControllerPageState extends State<ControllerPage>
   }
 
   Future<void> showConnectDialog({DiscoveredHost? host, String? savedIp}) async {
-    final hostIp = host?.ip ?? savedIp;
-    String targetIp = hostIp ?? ip.text;
-    String enteredPin = '';
-    String name = deviceName.text;
-    final submitted = await showDialog<bool>(context: context,
-      builder: (ctx) => StatefulBuilder(builder: (ctx, setDialogState) =>
-      AlertDialog(
-        title: Text(host?.name ?? knownHosts[savedIp] ?? 'Manual connection'),
-        content: SizedBox(width: MediaQuery.sizeOf(ctx).width * .45,
-          child: SingleChildScrollView(child: Column(
-            mainAxisSize: MainAxisSize.min, children: [
-              if (hostIp == null) ListTile(
-                title: const Text('Windows PC IP address'),
-                subtitle: Text(targetIp.isEmpty ? 'Tap to enter IP' : targetIp),
-                trailing: const Icon(Icons.edit),
-                onTap: () async {
-                  // IP punctuation requires a dedicated simple address selector.
-                  final result = await _ipAddressDialog(ctx, targetIp);
-                  if (result != null) setDialogState(() => targetIp = result);
-                },
-              ),
-              ListTile(title: const Text('PIN'),
-                subtitle: Text(enteredPin.isEmpty ? 'Tap to enter PIN' : List.filled(enteredPin.length, '●').join()),
-                trailing: const Icon(Icons.dialpad),
-                onTap: () async {
-                  final result = await showInAppKeyboard(ctx,
-                    title: 'Pairing PIN', numeric: true, maxLength: 6);
-                  if (result != null) setDialogState(() => enteredPin = result);
-                }),
-              ListTile(title: const Text('Display name'), subtitle: Text(name),
-                trailing: const Icon(Icons.keyboard),
-                onTap: () async {
-                  final result = await showInAppKeyboard(ctx,
-                    title: 'Display name', initialValue: name, maxLength: 32);
-                  if (result != null) setDialogState(() => name = result);
-                }),
-            ],
-          ))),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
-          FilledButton(onPressed: targetIp.trim().isEmpty || enteredPin.length != 6
-              ? null : () => Navigator.pop(ctx, true), child: const Text('Connect')),
-        ],
-      )));
-    if (submitted == true && mounted) {
-      ip.text = targetIp.trim();
-      pin.text = enteredPin;
-      deviceName.text = name.trim().isEmpty ? 'Phone' : name.trim();
-      connectedHostName = host?.name ?? knownHosts[targetIp] ?? targetIp;
-      await connect();
-    }
-  }
-
-  Future<String?> _ipAddressDialog(BuildContext parent, String initial) async {
-    var current = initial;
-    // IP uses a small numeric keypad with a dot, never the Android IME.
-    return showDialog<String>(context: parent,
-      builder: (ctx) => StatefulBuilder(builder: (ctx, refresh) => AlertDialog(
-        title: const Text('Windows host address'),
-        content: SizedBox(width: MediaQuery.sizeOf(ctx).width * .4,
-          child: Column(mainAxisSize: MainAxisSize.min, children: [
-            Text(current.isEmpty ? '0.0.0.0' : current),
-            for (final row in [['1','2','3'],['4','5','6'],['7','8','9'],['.','0','⌫']])
-              Row(children: [for (final key in row) Expanded(child: Padding(
-                padding: const EdgeInsets.all(2), child: OutlinedButton(
-                  onPressed: () => refresh(() {
-                    if (key == '⌫') {
-                      if (current.isNotEmpty) current = current.substring(0, current.length - 1);
-                    } else if (current.length < 15) { current += key; }
-                  }), child: Text(key))))]),
-          ])), actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
-          FilledButton(onPressed: InternetAddress.tryParse(current)?.type ==
-              InternetAddressType.IPv4 ? () => Navigator.pop(ctx, current) : null,
-            child: const Text('Enter')),
-        ],
-      )));
+    final targetIp = host?.ip ?? savedIp ?? '';
+    final hostName = host?.name ?? knownHosts[savedIp] ??
+        (targetIp.isEmpty ? 'Manual connection' : targetIp);
+    final result = await showDevicePairingDialog(context,
+      hostName: hostName, initialIp: targetIp,
+      initialDisplayName: deviceName.text);
+    if (!mounted || result == null) { return; }
+    ip.text = result.ip;
+    pin.text = result.pin;
+    deviceName.text = result.displayName;
+    connectedHostName = hostName == 'Manual connection' ? result.ip : hostName;
+    await connect();
   }
 
   void send(Map<String, Object?> payload) {
@@ -435,7 +382,8 @@ class _ControllerPageState extends State<ControllerPage>
       setState(() => message = 'Enter the PC IPv4 address and pairing PIN');
       return;
     }
-    await disconnect();
+    await disconnect(userInitiated: false);
+    reconnectOnResume = true;
     setState(() { connecting = true; message = 'Connecting…'; });
     WebSocket? candidate;
     try {
@@ -538,7 +486,8 @@ class _ControllerPageState extends State<ControllerPage>
     });
   }
 
-  Future<void> disconnect() async {
+  Future<void> disconnect({bool userInitiated = true}) async {
+    if (userInitiated) reconnectOnResume = false;
     releaseAll();
     heartbeatTimer?.cancel();
     heartbeatTimer = null;
@@ -802,69 +751,23 @@ class _ControllerPageState extends State<ControllerPage>
         : _homeScreen(),
   );
 
-  Widget _homeScreen() => SafeArea(child: Row(children: [
-    Expanded(flex: 4, child: Padding(
-      padding: const EdgeInsets.all(12),
-      child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
-        Text('AS Gamepad', style: Theme.of(context).textTheme.headlineMedium,
-          textAlign: TextAlign.center),
-        const SizedBox(height: 12),
-        Expanded(child: Center(child: AspectRatio(aspectRatio: 1,
-          child: FilledButton(onPressed: openWorkspace,
-            style: FilledButton.styleFrom(shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(20))),
-            child: Column(mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                const Icon(Icons.sports_esports, size: 42),
-                Text('Gamepad', style: Theme.of(context).textTheme.titleLarge),
-              ]),
-          ),
-        ))),
-      ]),
-    )),
-    const VerticalDivider(width: 1),
-    Expanded(flex: 6, child: Padding(padding: const EdgeInsets.all(10),
-      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-        Row(children: [
-          Expanded(child: Text('Devices', style: Theme.of(context).textTheme.titleLarge)),
-          IconButton(onPressed: scanning ? null : _scanHosts,
-            icon: const Icon(Icons.refresh), tooltip: 'Scan again'),
-          TextButton.icon(onPressed: () => showConnectDialog(),
-            icon: const Icon(Icons.add_link), label: const Text('Manual')),
-        ]),
-        if (connected || knownHosts.isNotEmpty) ...[
-          Text('Paired devices', style: Theme.of(context).textTheme.titleSmall),
-          Flexible(child: ListView(shrinkWrap: true, children: [
-            for (final entry in knownHosts.entries)
-              ListTile(dense: true, leading: Icon(entry.key == ip.text && connected
-                ? Icons.bluetooth_connected : Icons.computer),
-                title: Text(entry.value),
-                subtitle: Text(entry.key == ip.text && connected ? 'Connected' :
-                  discovered.any((h) => h.ip == entry.key) ? 'Available' : 'Saved device'),
-                trailing: const Icon(Icons.chevron_right),
-                onTap: () => showConnectDialog(savedIp: entry.key)),
-          ])),
-        ],
-        Row(children: [
-          Expanded(child: Text(scanning ? 'Searching for devices…' :
-            'Available devices', style: Theme.of(context).textTheme.titleSmall)),
-          if (scanning) const SizedBox.square(dimension: 16,
-            child: CircularProgressIndicator(strokeWidth: 2)),
-        ]),
-        Expanded(child: ListView(children: [
-          for (final host in discovered.where((h) => !knownHosts.containsKey(h.ip)))
-            ListTile(dense: true, leading: const Icon(Icons.computer),
-              title: Text(host.name), subtitle: const Text('Online · Tap to pair'),
-              trailing: const Icon(Icons.chevron_right),
-              onTap: () => showConnectDialog(host: host)),
-          if (discovered.isEmpty && !scanning)
-            const Center(child: Text('No hosts found. Scan or connect manually.')),
-        ])),
-        if (message != 'Connected' && message != 'Not connected')
-          Text(message, maxLines: 2, overflow: TextOverflow.ellipsis),
-      ]),
-    )),
-  ]));
+  Widget _homeScreen() => GamepadHomeScreen(
+    onGamepad: openWorkspace,
+    saved: [
+      for (final entry in knownHosts.entries)
+        HomeDevice(ip: entry.key, name: entry.value,
+          connected: connected && entry.key == ip.text,
+          online: discovered.any((host) => host.ip == entry.key)),
+    ],
+    available: discovered,
+    scanning: scanning,
+    onScan: scanning ? null : _scanHosts,
+    onManual: () => showConnectDialog(),
+    onSelectSaved: (device) => showConnectDialog(savedIp: device.ip),
+    onSelectAvailable: (host) => showConnectDialog(host: host),
+    status: message != 'Connected' && message != 'Not connected'
+        ? message : null,
+  );
 
   Widget _canvas() => ControllerCanvas(
     controls: controls,
